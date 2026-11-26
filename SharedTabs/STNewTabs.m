@@ -10,6 +10,7 @@ static NSMutableSet<NSString *> *STLogged;   // tab IDs already logged as skippe
 static int STPinFailures;                    // web-page rows in a row whose menu had no usable Pin as Tab
 
 void STShareRow(NSView *row, NSWindow *window, int tries);
+BOOL STIsClosing(NSString *tabID);
 
 static void STFinishShare(NSString *tabID, int tries) {
     NSView *row = nil;
@@ -56,7 +57,7 @@ static void STSweep(void) {
     for (NSWindow *window in STBrowserWindows()) {
         for (NSView *row in STRowsIn(window)) {
             NSString *tabID = STTabIDForRow(row);
-            if (!tabID || [registry containsTabID:tabID] || [STPinning containsObject:tabID]) continue;
+            if (!tabID || [registry containsTabID:tabID] || [STPinning containsObject:tabID] || STIsClosing(tabID)) continue;
             if (STPinnedStateOfRow(row) != 0) continue;  // pinned, favourite, or no page yet
             if (STRowInGroup(row)) {
                 // Pinning one tab would pull it out of its group; groups are handled whole in Task 9.

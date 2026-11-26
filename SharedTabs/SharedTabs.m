@@ -3,6 +3,7 @@
 
 extern DPPatch DPSharedTabs;
 void STInstallNewTabs(void);
+void STInstallClose(void);
 void STScheduleSweep(void);
 
 static NSMenu *STPlacementChoices(void) {
@@ -42,6 +43,7 @@ static void STLogRows(void) {
 
 static void STInstallSharedTabs(void) {
     STInstallNewTabs();
+    STInstallClose();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
