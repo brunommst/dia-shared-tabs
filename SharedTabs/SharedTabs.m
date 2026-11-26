@@ -2,6 +2,8 @@
 #import "STLog.h"
 
 extern DPPatch DPSharedTabs;
+void STInstallNewTabs(void);
+void STScheduleSweep(void);
 
 static NSMenu *STPlacementChoices(void) {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"New tabs"];
@@ -39,6 +41,7 @@ static void STLogRows(void) {
 }
 
 static void STInstallSharedTabs(void) {
+    STInstallNewTabs();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
@@ -64,6 +67,11 @@ static NSString *STVerifySharedTabs(DPPatch *patch) {
     return @"Pin as Tab not found";
 }
 
+// Switching on shares what is already open (spec 5.7); switching off is Task 9.
+static void STApplySharedTabs(DPPatch *patch) {
+    if (patch->on) STScheduleSweep();
+}
+
 DP_PATCH(DPSharedTabs) {
     .key = @"sharedTabs",
     .defaultOn = NO,
@@ -77,4 +85,5 @@ DP_PATCH(DPSharedTabs) {
     .choices = STPlacementChoices,
     .install = STInstallSharedTabs,
     .verify = STVerifySharedTabs,
+    .apply = STApplySharedTabs,
 };

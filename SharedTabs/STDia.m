@@ -1,6 +1,7 @@
 #import "STDia.h"
 #import "Commands/GroupTabs/GroupTabs.h"
 #import <objc/message.h>
+#import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 
 NSString *const STPinTitle = @"Pin as Tab";
 NSString *const STUnpinTitle = @"Unpin";
@@ -117,4 +118,15 @@ BOOL STRunMenuItem(NSView *row, NSString *title) {
     if (!item) return NO;
     [item.menu performActionForItemAtIndex:[item.menu indexOfItem:item]];
     return YES;
+}
+
+int STPinnedStateOfRow(NSView *row) {
+    NSView *content = row ? DPFindView(row, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); }) : nil;
+    __attribute__((objc_precise_lifetime)) id attributes = content ? DPAttributes(content) : nil;
+    BOOL *pinned = attributes ? DPIvar(attributes, "isInFavoritesOrPinnedContainer") : NULL;
+    return pinned ? (*pinned ? 1 : 0) : -1;
+}
+
+BOOL STRowInGroup(NSView *row) {
+    return DPUUIDsIn([DPTabState(row) description]).count > 2;
 }
