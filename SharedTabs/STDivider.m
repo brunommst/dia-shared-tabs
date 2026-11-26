@@ -38,25 +38,40 @@ static BOOL STRowIsShared(NSView *row) {
     return tabID && STPinnedStateOfRow(row) == 1 && [STSharedRegistry() containsTabID:tabID];
 }
 
-// The first tab list item (a loose row, or a whole group) holding shared rows, with an item of real pinned rows right above it.
+// The first tab list item (a loose row, or a whole group) that holds shared rows and has no shared item above it.
+// Rows off screen are not views, so with nothing shown above it the item counts as first only if the list is scrolled to
+// the top, or something that is not a tab row (favourites, a folder or group header) shows above it.
 static NSView *STFirstSharedItem(NSWindow *window) {
     NSView *previousItem = nil, *currentItem = nil;
-    BOOL previousShared = NO, currentShared = NO;
+    BOOL currentShared = NO;
+    NSView *found = nil;
+    BOOL foundHasPrevious = NO;
     for (NSView *row in STRowsIn(window)) {
         NSView *item = STItemViewOf(row);
         if (item != currentItem) {
-            if (currentItem) {
-                if (currentShared && (!previousItem || !previousShared)) return previousItem ? currentItem : nil;
-                previousItem = currentItem;
-                previousShared = currentShared;
+            if (currentItem && currentShared) {
+                found = currentItem;
+                foundHasPrevious = previousItem != nil;
+                break;
             }
+            if (currentItem) previousItem = currentItem;
             currentItem = item;
             currentShared = NO;
         }
         currentShared |= STRowIsShared(row);
     }
-    if (currentItem && currentShared && previousItem && !previousShared) return currentItem;
-    return nil;  // no real pinned item above shown rows: the boundary is out of view
+    if (!found && currentItem && currentShared) {
+        found = currentItem;
+        foundHasPrevious = previousItem != nil;
+    }
+    if (!found) return nil;
+    if (foundHasPrevious) return found;  // the item above holds real pinned or normal rows
+    NSClipView *clip = found.enclosingScrollView.contentView;
+    if (!clip) return found;
+    NSRect inClip = [found convertRect:found.bounds toView:clip];
+    CGFloat gapAbove = clip.isFlipped ? NSMinY(inClip) - NSMinY(clip.bounds) : NSMaxY(clip.bounds) - NSMaxY(inClip);
+    CGFloat scrolled = clip.isFlipped ? NSMinY(clip.bounds) : 0;
+    return (scrolled <= 1 || gapAbove > 8) ? found : nil;
 }
 
 // Dia's own thin line between pinned and normal tabs; hidden while Shared Tabs is on, so shared tabs read as normal tabs.

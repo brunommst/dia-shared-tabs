@@ -11,6 +11,7 @@ static int STPinFailures;                    // web-page rows in a row whose men
 
 void STShareRow(NSView *row, NSWindow *window, int tries);
 BOOL STIsClosing(NSString *tabID);
+void STScheduleDividerUpdate(void);
 
 static void STFinishShare(NSString *tabID, int tries) {
     NSView *row = nil;
@@ -79,6 +80,7 @@ static void STSweep(void) {
         if (selectedID && windowID && [registry containsTabID:selectedID])
             [registry noteSelected:selectedID window:windowID at:[NSDate date]];
     }
+    STScheduleDividerUpdate();  // rows that just appeared can move the line
 }
 
 void STScheduleSweep(void) {
