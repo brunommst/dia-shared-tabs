@@ -166,6 +166,7 @@ static void STCheckPressedMoved(void) {
         return;
     }
     NSUInteger index = STIndexOfTab(STRowsIn(window), tabID);
+    STLog(@"drag check %@: index %lu -> %lu", tabID, (unsigned long)STPressedIndex, (unsigned long)index);
     if (index == NSNotFound || index == STPressedIndex) {
         // Dia may still be animating the drop into place: look a few more times.
         if (STMoveChecksLeft-- > 0) {
@@ -207,8 +208,10 @@ void STInstallDivider(void) {
     });
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
         if (!STActive() || !event.window) return event;
-        NSView *hit = [event.window.contentView hitTest:[event.window.contentView convertPoint:event.locationInWindow fromView:nil]];
-        NSView *row = DPEnclosingTab(hit);
+        // Find the row by position: Dia's hosting views can sit above the row in hit testing.
+        NSView *row = nil;
+        for (NSView *candidate in STRowsIn(event.window))
+            if (NSPointInRect(event.locationInWindow, [candidate convertRect:candidate.bounds toView:nil])) { row = candidate; break; }
         STPressedTabID = row ? STTabIDForRow(row) : nil;
         STPressedWindow = event.window;
         STPressedAt = CACurrentMediaTime();
