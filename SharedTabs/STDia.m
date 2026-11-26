@@ -128,5 +128,15 @@ int STPinnedStateOfRow(NSView *row) {
 }
 
 BOOL STRowInGroup(NSView *row) {
-    return DPUUIDsIn([DPTabState(row) description]).count > 2;
+    return STItemViewOf(row) != row && DPIsKind(STItemViewOf(row), DPDiaTabGroupCell);
+}
+
+NSView *STItemViewOf(NSView *row) {
+    // The collection view item that holds the row: a group's cell for a row inside a group, else the row's own cell.
+    NSView *item = row;
+    for (NSView *view = row; view && ![view isKindOfClass:NSCollectionView.class]; view = view.superview) {
+        if (DPIsKind(view, DPDiaTabGroupCell)) return view;
+        item = view;
+    }
+    return item;
 }

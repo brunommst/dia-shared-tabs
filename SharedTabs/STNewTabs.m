@@ -57,8 +57,14 @@ static void STSweep(void) {
     for (NSWindow *window in STBrowserWindows()) {
         for (NSView *row in STRowsIn(window)) {
             NSString *tabID = STTabIDForRow(row);
-            if (!tabID || [registry containsTabID:tabID] || [STPinning containsObject:tabID] || STIsClosing(tabID)) continue;
-            if (STPinnedStateOfRow(row) != 0) continue;  // pinned, favourite, or no page yet
+            if (!tabID || [STPinning containsObject:tabID] || STIsClosing(tabID)) continue;
+            int state = STPinnedStateOfRow(row);
+            if (state == 0 && [registry containsTabID:tabID]) {
+                // Unpinned behind our back (moved into a group, dragged out, or Dia's Unpin): it is a normal tab again.
+                [registry removeTabID:tabID];
+                STLog(@"%@ is a normal tab again; registry updated", tabID);
+            }
+            if ([registry containsTabID:tabID] || state != 0) continue;  // shared, pinned, favourite, or no page yet
             if (STRowInGroup(row)) {
                 // Pinning one tab would pull it out of its group; groups are handled whole in Task 9.
                 if (![STLogged containsObject:tabID]) STLog(@"skip %@: in a tab group", tabID);

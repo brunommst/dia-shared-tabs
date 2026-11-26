@@ -29,7 +29,8 @@ NSView *_Nullable STRowForTabID(NSWindow *window, NSString *tabID);
 STRowKind STKindOfRow(NSView *row);  // builds the context menu: use only on a tab event
 // Cheap, no menu: 1 = pinned or favourite container, 0 = normal, -1 = unknown (no web page yet, e.g. New Tab page).
 int STPinnedStateOfRow(NSView *row);
-BOOL STRowInGroup(NSView *row);  // the row's state names a third UUID (a tab group)
+BOOL STRowInGroup(NSView *row);  // inside a tab group cell
+NSView *STItemViewOf(NSView *row);  // the tab list item holding the row (a group cell for grouped rows)
 NSMenuItem *_Nullable STShownItem(NSMenu *menu, NSString *title);  // searches submenus; nil if hidden, disabled or without a target
 BOOL STRunMenuItem(NSView *row, NSString *title);
 

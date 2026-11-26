@@ -13,6 +13,7 @@ static NSUInteger STPressedIndex;
 static __weak NSWindow *STPressedWindow;
 static CFTimeInterval STPressedAt;
 static BOOL STMoveCheckPending;
+static int STMoveChecksLeft;
 static NSMutableDictionary<NSValue *, NSNumber *> *STLastDividerState;  // per window, so the log only shows changes
 
 static NSCollectionView *STCollectionOf(NSView *row) {
@@ -32,18 +33,30 @@ static NSView *STDividerIn(NSCollectionView *collection, BOOL create) {
     return line;
 }
 
-// The first shared row with a real pinned row (or nothing that is a row) right above it.
-static NSView *STFirstSharedRow(NSWindow *window) {
-    STRegistry *registry = STSharedRegistry();
-    NSView *previous = nil;
+static BOOL STRowIsShared(NSView *row) {
+    NSString *tabID = STTabIDForRow(row);
+    return tabID && STPinnedStateOfRow(row) == 1 && [STSharedRegistry() containsTabID:tabID];
+}
+
+// The first tab list item (a loose row, or a whole group) holding shared rows, with an item of real pinned rows right above it.
+static NSView *STFirstSharedItem(NSWindow *window) {
+    NSView *previousItem = nil, *currentItem = nil;
+    BOOL previousShared = NO, currentShared = NO;
     for (NSView *row in STRowsIn(window)) {
-        NSString *tabID = STTabIDForRow(row);
-        BOOL shared = tabID && [registry containsTabID:tabID];
-        if (shared && (!previous || ![registry containsTabID:STTabIDForRow(previous) ?: @""])) return row;
-        if (shared) return nil;  // the true first shared row is scrolled out of view above
-        previous = row;
+        NSView *item = STItemViewOf(row);
+        if (item != currentItem) {
+            if (currentItem) {
+                if (currentShared && (!previousItem || !previousShared)) return previousItem ? currentItem : nil;
+                previousItem = currentItem;
+                previousShared = currentShared;
+            }
+            currentItem = item;
+            currentShared = NO;
+        }
+        currentShared |= STRowIsShared(row);
     }
-    return nil;
+    if (currentItem && currentShared && previousItem && !previousShared) return currentItem;
+    return nil;  // no real pinned item above shown rows: the boundary is out of view
 }
 
 // Dia's own thin line between pinned and normal tabs; hidden while Shared Tabs is on, so shared tabs read as normal tabs.
@@ -57,11 +70,11 @@ static void STUpdateDividers(void) {
     STDividerPending = NO;
     for (NSWindow *window in STBrowserWindows()) {
         STHideDiaSeparator(window, STActive());
-        NSView *first = STActive() ? STFirstSharedRow(window) : nil;
+        NSView *first = STActive() ? STFirstSharedItem(window) : nil;
         NSValue *key = [NSValue valueWithNonretainedObject:window];
         if (![STLastDividerState[key] isEqual:@(first != nil)]) {
             STLastDividerState[key] = @(first != nil);
-            STLog(@"divider in %@: %@ (rows=%lu)", window.title, first ? STTabIDForRow(first) : @"none", (unsigned long)STRowsIn(window).count);
+            STLog(@"divider in %@: %@ (rows=%lu)", window.title, first ? NSStringFromClass(first.class) : @"none", (unsigned long)STRowsIn(window).count);
         }
         NSCollectionView *collection = first ? STCollectionOf(first) : nil;
         for (NSView *row in STRowsIn(window)) {
@@ -138,6 +151,24 @@ static void STCheckPressedMoved(void) {
         return;
     }
     NSUInteger index = STIndexOfTab(STRowsIn(window), tabID);
+    if (index == NSNotFound || index == STPressedIndex) {
+        // Dia may still be animating the drop into place: look a few more times.
+        if (STMoveChecksLeft-- > 0) {
+            STMoveCheckPending = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
+        }
+        return;
+    }
+    STPressedTabID = nil;
+    STReconcileDrop(tabID);
+}
+
+// Called before ⌘W or X acts, so a tab dragged a moment ago is judged where it is now.
+void STSettlePendingDrop(void) {
+    NSWindow *window = STPressedWindow;
+    NSString *tabID = STPressedTabID;
+    if (!tabID || !window) return;
+    NSUInteger index = STIndexOfTab(STRowsIn(window), tabID);
     if (index == NSNotFound || index == STPressedIndex) return;
     STPressedTabID = nil;
     STReconcileDrop(tabID);
@@ -149,6 +180,7 @@ static void STLayout_prepare(id self, SEL _cmd) {
     STScheduleDividerUpdate();
     if (STPressedTabID && !STMoveCheckPending) {
         STMoveCheckPending = YES;
+        STMoveChecksLeft = 6;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
     }
 }

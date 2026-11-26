@@ -6,6 +6,7 @@
 #import <objc/message.h>
 
 static NSMutableSet<NSString *> *STClosingIDs;
+void STSettlePendingDrop(void);
 
 BOOL STIsClosing(NSString *tabID) { return tabID && [STClosingIDs containsObject:tabID]; }
 
@@ -39,6 +40,7 @@ static void STFinishClose(NSString *tabID, NSWindow *window, int tries) {
 BOOL STCloseShared(NSView *row) {
     NSString *tabID = STTabIDForRow(row);
     if (!tabID || !STActive() || ![STSharedRegistry() containsTabID:tabID] || STIsClosing(tabID)) return NO;
+    if (STPinnedStateOfRow(row) != 1) return NO;  // no longer pinned (grouped or dragged out): Dia's own close applies
     NSWindow *window = row.window;
     [STClosingIDs addObject:tabID];
     __block BOOL unpinned = NO;
@@ -59,6 +61,7 @@ static BOOL STIsCloseTabKey(NSEvent *event) {
 }
 
 static void STContent_closeButtonClicked(NSView *self, SEL _cmd) {
+    STSettlePendingDrop();
     NSView *row = DPEnclosingTab(self);
     NSString *tabID = STTabIDForRow(row);
     if (STActive() && tabID && [STSharedRegistry() containsTabID:tabID] && STCloseShared(row)) return;
@@ -72,6 +75,7 @@ void STInstallClose(void) {
     });
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (!STActive() || !STIsCloseTabKey(event) || !STIsNormalBrowserWindow(event.window)) return event;
+        STSettlePendingDrop();
         NSView *row = STSelectedRow(event.window);
         NSString *tabID = STTabIDForRow(row);
         if (!tabID || ![STSharedRegistry() containsTabID:tabID]) return event;

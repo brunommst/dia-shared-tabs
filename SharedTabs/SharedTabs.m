@@ -53,12 +53,22 @@ static void STLogRows(void) {
     }
 }
 
+// Temporary: group headers' menus, to learn Dia's wording for pinning a whole group.
+static void STLogGroups(void) {
+    NSWindow *front = NSApp.mainWindow;
+    for (NSView *header in DPFindViews(DPDiaTabGroupHeader)) {
+        if (header.window != front || header.hiddenOrHasHiddenAncestor) continue;
+        __attribute__((objc_precise_lifetime)) NSMenu *menu = DPTabContextMenu(header);
+        STLog(@"group header %@ menu: %@", NSStringFromClass(header.class), STAllTitles(menu));
+    }
+}
+
 static void STInstallSharedTabs(void) {
     STInstallNewTabs();
     STInstallClose();
     STInstallDivider();
     DPOnLaunch(^{
-        DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); });
+        DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); STLogGroups(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
     });
 }
