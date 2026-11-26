@@ -29,6 +29,15 @@ static NSString *STItemInfo(NSMenu *menu, NSString *title) {
     return [title stringByAppendingString:@"(absent)"];
 }
 
+static NSString *STAllTitles(NSMenu *menu) {
+    NSMutableArray *titles = [NSMutableArray array];
+    for (NSMenuItem *item in menu.itemArray) {
+        if (item.isSeparatorItem || item.hidden) continue;
+        [titles addObject:item.submenu ? [NSString stringWithFormat:@"%@ [%@]", item.title, STAllTitles(item.submenu)] : item.title];
+    }
+    return [titles componentsJoinedByString:@" | "];
+}
+
 // Temporary (removed in Task 10): logs what Shared Tabs sees in the front window.
 static void STLogRows(void) {
     NSWindow *front = NSApp.mainWindow;
@@ -40,6 +49,7 @@ static void STLogRows(void) {
         STLog(@"row kind=%ld id=%@ selected=%d registered=%d uuids=%@ %@ %@", (long)STKindOfRow(row), STTabIDForRow(row),
               DPStateSelected(state), [STSharedRegistry() containsTabID:STTabIDForRow(row) ?: @""],
               [DPUUIDsIn([state description]) componentsJoinedByString:@","], STItemInfo(menu, STPinTitle), STItemInfo(menu, STUnpinTitle));
+        STLog(@"    pinnedState=%d inGroup=%d menu: %@", STPinnedStateOfRow(row), STRowInGroup(row), STAllTitles(menu));
     }
 }
 

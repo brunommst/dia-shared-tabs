@@ -7,7 +7,13 @@
 
 static char STDividerKey;
 static BOOL STDividerPending;
-static NSString *STPressedTabID;  // the row under the last mouse-down: what a drag carries
+// The row under the last mouse-down, and where it was: a drag carries it, and it moves only if dropped elsewhere.
+static NSString *STPressedTabID;
+static NSUInteger STPressedIndex;
+static __weak NSWindow *STPressedWindow;
+static CFTimeInterval STPressedAt;
+static BOOL STMoveCheckPending;
+static NSMutableDictionary<NSValue *, NSNumber *> *STLastDividerState;  // per window, so the log only shows changes
 
 static NSCollectionView *STCollectionOf(NSView *row) {
     for (NSView *view = row.superview; view; view = view.superview)
@@ -40,10 +46,23 @@ static NSView *STFirstSharedRow(NSWindow *window) {
     return nil;
 }
 
+// Dia's own thin line between pinned and normal tabs; hidden while Shared Tabs is on, so shared tabs read as normal tabs.
+static void STHideDiaSeparator(NSWindow *window, BOOL hide) {
+    NSView *separator = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabListSeparator); });
+    for (CALayer *layer in separator.layer.sublayers)
+        if (NSHeight(layer.frame) <= 1.5 && NSWidth(layer.frame) > 20) layer.hidden = hide;
+}
+
 static void STUpdateDividers(void) {
     STDividerPending = NO;
     for (NSWindow *window in STBrowserWindows()) {
+        STHideDiaSeparator(window, STActive());
         NSView *first = STActive() ? STFirstSharedRow(window) : nil;
+        NSValue *key = [NSValue valueWithNonretainedObject:window];
+        if (![STLastDividerState[key] isEqual:@(first != nil)]) {
+            STLastDividerState[key] = @(first != nil);
+            STLog(@"divider in %@: %@ (rows=%lu)", window.title, first ? STTabIDForRow(first) : @"none", (unsigned long)STRowsIn(window).count);
+        }
         NSCollectionView *collection = first ? STCollectionOf(first) : nil;
         for (NSView *row in STRowsIn(window)) {
             NSCollectionView *other = STCollectionOf(row);
@@ -51,10 +70,10 @@ static void STUpdateDividers(void) {
         }
         if (!collection) continue;
         NSRect frame = [first convertRect:first.bounds toView:collection];
-        CGFloat y = collection.isFlipped ? NSMinY(frame) - 2 : NSMaxY(frame) + 1;
+        CGFloat y = collection.isFlipped ? NSMinY(frame) - 3 : NSMaxY(frame) + 1;
         NSView *line = STDividerIn(collection, YES);
         DPWithoutAnimation(^{
-            line.frame = NSMakeRect(NSMinX(frame) + 10, y, NSWidth(frame) - 20, 1);
+            line.frame = NSMakeRect(NSMinX(frame) + 10, y, NSWidth(frame) - 20, 2);
             line.hidden = NO;
         });
     }
@@ -103,28 +122,50 @@ static void STReconcileDrop(NSString *tabID) {
     }
 }
 
-static void STLayout_prepare(id self, SEL _cmd) {
-    DPCallOriginal(STLayout_prepare, self);
-    if (STActive()) STScheduleDividerUpdate();
+static NSUInteger STIndexOfTab(NSArray<NSView *> *rows, NSString *tabID) {
+    return [rows indexOfObjectPassingTest:^BOOL(NSView *row, NSUInteger i, BOOL *stop) { return [STTabIDForRow(row) isEqualToString:tabID]; }];
 }
 
-static BOOL STTabList_perform(id self, SEL _cmd, id info) {
-    BOOL result = DPCallOriginal(STTabList_perform, self, info);
+// Dia's drop goes through its own collection view code, so watch for the pressed row landing somewhere new instead.
+static void STCheckPressedMoved(void) {
+    STMoveCheckPending = NO;
+    NSWindow *window = STPressedWindow;
     NSString *tabID = STPressedTabID;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STReconcileDrop(tabID); });
-    return result;
+    if (!tabID || !window || CACurrentMediaTime() - STPressedAt > 15) return;
+    if (NSEvent.pressedMouseButtons & 1) {  // still dragging: look again shortly
+        STMoveCheckPending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
+        return;
+    }
+    NSUInteger index = STIndexOfTab(STRowsIn(window), tabID);
+    if (index == NSNotFound || index == STPressedIndex) return;
+    STPressedTabID = nil;
+    STReconcileDrop(tabID);
+}
+
+static void STLayout_prepare(id self, SEL _cmd) {
+    DPCallOriginal(STLayout_prepare, self);
+    if (!STActive()) return;
+    STScheduleDividerUpdate();
+    if (STPressedTabID && !STMoveCheckPending) {
+        STMoveCheckPending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
+    }
 }
 
 void STInstallDivider(void) {
+    STLastDividerState = [NSMutableDictionary dictionary];
     DPOnLaunch(^{
         DPHook(DPDiaTabListLayout, @selector(prepareLayout), (IMP)STLayout_prepare);
-        DPHook(DPDiaTabList, @selector(performDragOperation:), (IMP)STTabList_perform);
     });
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
         if (!STActive() || !event.window) return event;
         NSView *hit = [event.window.contentView hitTest:[event.window.contentView convertPoint:event.locationInWindow fromView:nil]];
         NSView *row = DPEnclosingTab(hit);
         STPressedTabID = row ? STTabIDForRow(row) : nil;
+        STPressedWindow = event.window;
+        STPressedAt = CACurrentMediaTime();
+        STPressedIndex = STPressedTabID ? STIndexOfTab(STRowsIn(event.window), STPressedTabID) : NSNotFound;
         return event;
     }];
 }
