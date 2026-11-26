@@ -10,4 +10,9 @@ tests=(tests/*Tests.m)
 bin=$(mktemp -t st-tests)
 clang -fobjc-arc -framework Foundation -Wall -Werror -ISharedTabs -Itests \
     tests/TestMain.m $existing $tests -o "$bin"
+set +e
 "$bin"
+result=$?
+defaults delete st.tests >/dev/null 2>&1
+rm -f "$bin"
+exit $result
