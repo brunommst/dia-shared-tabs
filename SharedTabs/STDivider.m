@@ -1,221 +1,312 @@
-// Task 6: a thin line between real pinned tabs and shared tabs, and drags across it.
-// The line moves only when Dia lays out the tab list; drags are reconciled once, after the drop.
+// Task 6: the line between real pinned items and shared items, the gap around it, and drags across it.
+//
+// Dia's tab list is a collection view. Section 0 holds the pinned items (loose tabs and whole groups), and its last item
+// is Dia's own thin pinned/normal separator. Shared items sit at the end of section 0, so the line goes above the first
+// shared item: index B in section 0. Items at B and after (and every later section) move down by STGap to make room.
+// B is worked out from the items on screen; off-screen items keep the answer they had when last seen.
+// Dragging: the item you drop is shared if it lands below the line, and real pinned if above.
 #import "STDia.h"
 #import "STLog.h"
-#import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 #import <objc/runtime.h>
 
-static char STDividerKey;
-static BOOL STDividerPending;
-// The row under the last mouse-down, and where it was: a drag carries it, and it moves only if dropped elsewhere.
-static NSString *STPressedTabID;
-static NSUInteger STPressedIndex;
-static __weak NSWindow *STPressedWindow;
-static CFTimeInterval STPressedAt;
-static BOOL STMoveCheckPending;
-static int STMoveChecksLeft;
-static NSMutableDictionary<NSValue *, NSNumber *> *STLastDividerState;  // per window, so the log only shows changes
+static const CGFloat STGap = 14;  // extra space between real pinned and shared items
+static const CGFloat STLineHeight = 2;
 
-static NSCollectionView *STCollectionOf(NSView *row) {
-    for (NSView *view = row.superview; view; view = view.superview)
-        if ([view isKindOfClass:NSCollectionView.class]) return (NSCollectionView *)view;
-    return nil;
+static char STLineKey, STBoundaryKey, STShiftKey, STAppliedKey, STStatusKey, STCountKey;
+
+typedef NS_ENUM(NSInteger, STItemStatus) { STItemUnknown, STItemReal, STItemShared };
+
+typedef NSCollectionViewLayoutAttributes *(*STItemIMP)(id, SEL, NSIndexPath *);
+
+static STItemIMP STDiaItemIMP(void) {
+    static STItemIMP imp;
+    if (!imp) imp = (STItemIMP)DPDiaIMP(objc_getClass(DPDiaTabListLayout), @selector(layoutAttributesForItemAtIndexPath:));
+    return imp;
 }
 
-static NSView *STDividerIn(NSCollectionView *collection, BOOL create) {
-    NSView *line = objc_getAssociatedObject(collection, &STDividerKey);
-    if (line || !create) return line;
-    line = [[NSView alloc] initWithFrame:NSZeroRect];
-    line.wantsLayer = YES;
-    line.layer.backgroundColor = NSColor.separatorColor.CGColor;
-    objc_setAssociatedObject(collection, &STDividerKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [collection addSubview:line];
+// Dia's cached attributes for an item, before any hook copies them.
+static NSCollectionViewLayoutAttributes *STDiaItem(NSCollectionViewLayout *layout, NSInteger item, NSInteger section) {
+    STItemIMP imp = STDiaItemIMP();
+    return imp ? imp(layout, @selector(layoutAttributesForItemAtIndexPath:), [NSIndexPath indexPathForItem:item inSection:section]) : nil;
+}
+
+static CGFloat STApplied(NSCollectionViewLayoutAttributes *attributes) { return [DPGet(attributes, &STAppliedKey) doubleValue]; }
+
+static NSRect STDiaFrame(NSCollectionViewLayoutAttributes *attributes) {
+    NSRect frame = attributes.frame;
+    frame.origin.y -= STApplied(attributes);
+    return frame;
+}
+
+static NSInteger STPinnedCount(NSCollectionView *list) {
+    if (!list.numberOfSections) return 0;
+    return MAX(0, [list numberOfItemsInSection:0] - 1);  // the last item is Dia's separator
+}
+
+static NSArray<NSView *> *STRowsInItem(NSView *itemView) {
+    NSMutableArray *rows = [NSMutableArray array];
+    Class tab = objc_getClass(DPDiaTabView);
+    NSMutableArray<NSView *> *stack = [NSMutableArray arrayWithObject:itemView];
+    while (stack.count) {
+        NSView *view = stack.lastObject;
+        [stack removeLastObject];
+        if (view.hidden) continue;
+        if ([view isKindOfClass:tab]) [rows addObject:view];
+        else [stack addObjectsFromArray:view.subviews];
+    }
+    return rows;
+}
+
+static STItemStatus STStatusOfItemView(NSView *itemView) {
+    NSArray<NSView *> *rows = STRowsInItem(itemView);
+    if (!rows.count) return STItemUnknown;
+    STRegistry *registry = STSharedRegistry();
+    for (NSView *row in rows) {
+        NSString *tabID = STTabIDForRow(row);
+        if (tabID && STPinnedStateOfRow(row) == 1 && [registry containsTabID:tabID]) return STItemShared;
+    }
+    return STItemReal;
+}
+
+// Index of the first shared item in section 0, or the pinned count when there is none (the line then sits at the end).
+static NSInteger STComputeBoundary(NSCollectionView *list, NSCollectionViewLayout *layout) {
+    NSInteger count = STPinnedCount(list);
+    NSMutableDictionary<NSNumber *, NSNumber *> *statuses = DPGet(layout, &STStatusKey);
+    if (!statuses || ![DPGet(layout, &STCountKey) isEqual:@(count)]) {
+        statuses = [NSMutableDictionary dictionary];  // items were added or removed: old answers no longer line up
+        DPSet(layout, &STStatusKey, statuses);
+        DPSet(layout, &STCountKey, @(count));
+    }
+    for (NSIndexPath *path in list.indexPathsForVisibleItems) {
+        if (path.section != 0 || path.item >= count) continue;
+        NSView *view = [list itemAtIndexPath:path].view;
+        STItemStatus status = view ? STStatusOfItemView(view) : STItemUnknown;
+        if (status != STItemUnknown) statuses[@(path.item)] = @(status);
+    }
+    for (NSInteger i = 0; i < count; i++)
+        if ([statuses[@(i)] integerValue] == STItemShared) return i;
+    NSNumber *previous = DPGet(layout, &STBoundaryKey);
+    // No shared item seen: keep the last answer if it still fits, else the end of the pinned list.
+    if (previous && previous.integerValue < count && ![statuses[previous] isEqual:@(STItemReal)]) return previous.integerValue;
+    return count;
+}
+
+static CGFloat STShiftFor(NSIndexPath *path, NSInteger boundary) {
+    return (path.section == 0 && path.item < boundary) ? 0 : STGap;
+}
+
+// Dia keeps its computed rows and reads them directly, so the shift goes into those cached objects, as Collapse Pinned does.
+static void STAlign(NSCollectionViewLayout *layout, NSInteger boundary, BOOL on) {
+    NSCollectionView *list = layout.collectionView;
+    double *height = DPIvar(layout, "contentHeight");
+    NSCollectionViewLayoutAttributes *first = STDiaItem(layout, 0, 0);
+    BOOL aligned = first && DPGet(first, &STAppliedKey) != nil;  // a fresh cache from Dia carries no gap yet
+    CGFloat before = aligned ? [DPGet(layout, &STShiftKey) doubleValue] : 0, now = on ? STGap : 0;
+    for (NSInteger section = 0; section < list.numberOfSections; section++)
+        for (NSInteger item = 0, count = [list numberOfItemsInSection:section]; item < count; item++) {
+            NSCollectionViewLayoutAttributes *attributes = STDiaItem(layout, item, section);
+            if (!attributes) continue;
+            CGFloat want = on ? STShiftFor(attributes.indexPath, boundary) : 0, applied = STApplied(attributes);
+            if (want != applied) attributes.frame = NSOffsetRect(attributes.frame, 0, want - applied);
+            DPSet(attributes, &STAppliedKey, @(want));
+        }
+    if (height) *height = MAX(0, *height + now - before);
+    DPSet(layout, &STShiftKey, @(now));
+}
+
+static NSView *STLineIn(NSCollectionView *list) {
+    NSView *line = DPGet(list, &STLineKey);
+    if (!line) {
+        line = [[NSView alloc] initWithFrame:NSZeroRect];
+        line.wantsLayer = YES;
+        DPSet(list, &STLineKey, line);
+    }
+    if (line.superview != list) [list addSubview:line];
     return line;
 }
 
-static BOOL STRowIsShared(NSView *row) {
-    NSString *tabID = STTabIDForRow(row);
-    return tabID && STPinnedStateOfRow(row) == 1 && [STSharedRegistry() containsTabID:tabID];
-}
-
-// The first tab list item (a loose row, or a whole group) that holds shared rows and has no shared item above it.
-// Rows off screen are not views, so with nothing shown above it the item counts as first only if the list is scrolled to
-// the top, or something that is not a tab row (favourites, a folder or group header) shows above it.
-static NSView *STFirstSharedItem(NSWindow *window) {
-    NSView *previousItem = nil, *currentItem = nil;
-    BOOL currentShared = NO;
-    NSView *found = nil;
-    BOOL foundHasPrevious = NO;
-    for (NSView *row in STRowsIn(window)) {
-        NSView *item = STItemViewOf(row);
-        if (item != currentItem) {
-            if (currentItem && currentShared) {
-                found = currentItem;
-                foundHasPrevious = previousItem != nil;
-                break;
-            }
-            if (currentItem) previousItem = currentItem;
-            currentItem = item;
-            currentShared = NO;
-        }
-        currentShared |= STRowIsShared(row);
+static void STPlaceLine(NSCollectionViewLayout *layout, NSInteger boundary, BOOL on) {
+    NSCollectionView *list = layout.collectionView;
+    NSView *line = on ? STLineIn(list) : DPGet(list, &STLineKey);
+    NSCollectionViewLayoutAttributes *below = on ? STDiaItem(layout, boundary, 0) : nil;
+    if (!below) {
+        line.hidden = YES;
+        return;
     }
-    if (!found && currentItem && currentShared) {
-        found = currentItem;
-        foundHasPrevious = previousItem != nil;
-    }
-    if (!found) return nil;
-    if (foundHasPrevious) return found;  // the item above holds real pinned or normal rows
-    NSClipView *clip = found.enclosingScrollView.contentView;
-    if (!clip) return found;
-    NSRect inClip = [found convertRect:found.bounds toView:clip];
-    CGFloat gapAbove = clip.isFlipped ? NSMinY(inClip) - NSMinY(clip.bounds) : NSMaxY(clip.bounds) - NSMaxY(inClip);
-    CGFloat scrolled = clip.isFlipped ? NSMinY(clip.bounds) : 0;
-    return (scrolled <= 1 || gapAbove > 8) ? found : nil;
+    // The line sits in the middle of the gap above item B (Dia's separator when no shared item exists).
+    NSRect frame = STDiaFrame(below);
+    CGFloat y = list.isFlipped ? NSMinY(frame) + STGap / 2 - STLineHeight / 2 : NSMaxY(frame) - STGap / 2 - STLineHeight / 2;
+    [list.effectiveAppearance performAsCurrentDrawingAppearance:^{ line.layer.backgroundColor = NSColor.separatorColor.CGColor; }];
+    DPWithoutAnimation(^{
+        line.frame = NSMakeRect(12, y, NSWidth(list.bounds) - 24, STLineHeight);
+        line.hidden = NO;
+    });
 }
 
 // Dia's own thin line between pinned and normal tabs; hidden while Shared Tabs is on, so shared tabs read as normal tabs.
-static void STHideDiaSeparator(NSWindow *window, BOOL hide) {
-    NSView *separator = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabListSeparator); });
+static void STHideDiaSeparator(NSCollectionView *list, BOOL hide) {
+    NSView *separator = DPFindView(list, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabListSeparator); });
     for (CALayer *layer in separator.layer.sublayers)
         if (NSHeight(layer.frame) <= 1.5 && NSWidth(layer.frame) > 20) layer.hidden = hide;
 }
 
-static void STUpdateDividers(void) {
-    STDividerPending = NO;
-    for (NSWindow *window in STBrowserWindows()) {
-        STHideDiaSeparator(window, STActive());
-        NSView *first = STActive() ? STFirstSharedItem(window) : nil;
-        NSValue *key = [NSValue valueWithNonretainedObject:window];
-        if (![STLastDividerState[key] isEqual:@(first != nil)]) {
-            STLastDividerState[key] = @(first != nil);
-            STLog(@"divider in %@: %@ (rows=%lu)", window.title, first ? NSStringFromClass(first.class) : @"none", (unsigned long)STRowsIn(window).count);
-        }
-        NSCollectionView *collection = first ? STCollectionOf(first) : nil;
-        for (NSView *row in STRowsIn(window)) {
-            NSCollectionView *other = STCollectionOf(row);
-            if (other && other != collection) STDividerIn(other, NO).hidden = YES;
-        }
-        if (!collection) continue;
-        NSRect frame = [first convertRect:first.bounds toView:collection];
-        CGFloat y = collection.isFlipped ? NSMinY(frame) - 3 : NSMaxY(frame) + 1;
-        NSView *line = STDividerIn(collection, YES);
-        DPWithoutAnimation(^{
-            line.frame = NSMakeRect(NSMinX(frame) + 10, y, NSWidth(frame) - 20, 2);
-            line.hidden = NO;
-        });
-    }
-}
-
-void STScheduleDividerUpdate(void) {
-    if (STDividerPending) return;
-    STDividerPending = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ STUpdateDividers(); });
-}
-
-// A dropped tab becomes shared only with a shared row above it, and real pinned only with a real pinned row below it.
-static void STReconcileDrop(NSString *tabID) {
-    if (!tabID || !STActive()) return;
-    STRegistry *registry = STSharedRegistry();
-    for (NSWindow *window in STBrowserWindows()) {
-        NSArray<NSView *> *rows = STRowsIn(window);
-        NSUInteger index = [rows indexOfObjectPassingTest:^BOOL(NSView *row, NSUInteger i, BOOL *stop) {
-            return [STTabIDForRow(row) isEqualToString:tabID];
-        }];
-        if (index == NSNotFound) continue;
-        int state = STPinnedStateOfRow(rows[index]);
-        if (state == 0) {
-            [registry removeTabID:tabID];  // dragged out of the pinned list; the next sweep shares it again
-            STLog(@"drop %@: now a normal tab", tabID);
-            return;
-        }
-        if (state != 1) return;
-        BOOL sharedAbove = NO, realBelow = NO;
-        for (NSUInteger i = 0; i < rows.count; i++) {
-            if (i == index || STPinnedStateOfRow(rows[i]) != 1) continue;
-            BOOL shared = [registry containsTabID:STTabIDForRow(rows[i]) ?: @""];
-            if (i < index && shared) sharedAbove = YES;
-            if (i > index && !shared) realBelow = YES;
-        }
-        BOOL wasShared = [registry containsTabID:tabID];
-        if (sharedAbove && !wasShared) {
-            [registry addTabID:tabID at:[NSDate date]];
-            STLog(@"drop %@: below the line, now shared", tabID);
-        } else if (realBelow && wasShared) {
-            [registry removeTabID:tabID];
-            STLog(@"drop %@: above the line, now real pinned", tabID);
-        }
-        STScheduleDividerUpdate();
-        return;
-    }
-}
-
-static NSUInteger STIndexOfTab(NSArray<NSView *> *rows, NSString *tabID) {
-    return [rows indexOfObjectPassingTest:^BOOL(NSView *row, NSUInteger i, BOOL *stop) { return [STTabIDForRow(row) isEqualToString:tabID]; }];
-}
-
-// Dia's drop goes through its own collection view code, so watch for the pressed row landing somewhere new instead.
-static void STCheckPressedMoved(void) {
-    STMoveCheckPending = NO;
-    NSWindow *window = STPressedWindow;
-    NSString *tabID = STPressedTabID;
-    if (!tabID || !window || CACurrentMediaTime() - STPressedAt > 15) return;
-    if (NSEvent.pressedMouseButtons & 1) {  // still dragging: look again shortly
-        STMoveCheckPending = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
-        return;
-    }
-    NSUInteger index = STIndexOfTab(STRowsIn(window), tabID);
-    STLog(@"drag check %@: index %lu -> %lu", tabID, (unsigned long)STPressedIndex, (unsigned long)index);
-    if (index == NSNotFound || index == STPressedIndex) {
-        // Dia may still be animating the drop into place: look a few more times.
-        if (STMoveChecksLeft-- > 0) {
-            STMoveCheckPending = YES;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
-        }
-        return;
-    }
-    STPressedTabID = nil;
-    STReconcileDrop(tabID);
-}
-
-// Called before ⌘W or X acts, so a tab dragged a moment ago is judged where it is now.
-void STSettlePendingDrop(void) {
-    NSWindow *window = STPressedWindow;
-    NSString *tabID = STPressedTabID;
-    if (!tabID || !window) return;
-    NSUInteger index = STIndexOfTab(STRowsIn(window), tabID);
-    if (index == NSNotFound || index == STPressedIndex) return;
-    STPressedTabID = nil;
-    STReconcileDrop(tabID);
-}
-
-static void STLayout_prepare(id self, SEL _cmd) {
+static void STLayout_prepare(NSCollectionViewLayout *self, SEL _cmd) {
     DPCallOriginal(STLayout_prepare, self);
-    if (!STActive()) return;
-    STScheduleDividerUpdate();
-    if (STPressedTabID && !STMoveCheckPending) {
-        STMoveCheckPending = YES;
-        STMoveChecksLeft = 6;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ STCheckPressedMoved(); });
+    NSCollectionView *list = self.collectionView;
+    if (!DPIsKind(list, DPDiaTabListCollection) || !STIsNormalBrowserWindow(list.window)) return;
+    BOOL on = STActive();
+    if (!on && !DPGet(self, &STShiftKey)) return;
+    NSInteger boundary = on ? STComputeBoundary(list, self) : 0;
+    if (![DPGet(self, &STBoundaryKey) isEqual:@(boundary)])
+        STLog(@"line in %@ at item %ld of %ld", list.window.title, (long)boundary, (long)STPinnedCount(list));
+    DPSet(self, &STBoundaryKey, on ? @(boundary) : nil);
+    STAlign(self, boundary, on);
+    STPlaceLine(self, boundary, on);
+    STHideDiaSeparator(list, on);
+    if (!on) DPSet(self, &STShiftKey, nil);
+}
+
+static NSCollectionViewLayoutAttributes *STMoved(NSCollectionViewLayout *layout, NSCollectionViewLayoutAttributes *attributes) {
+    NSNumber *boundary = DPGet(layout, &STBoundaryKey);
+    if (!attributes || !boundary) return attributes;
+    CGFloat want = STShiftFor(attributes.indexPath, boundary.integerValue), applied = STApplied(attributes);
+    if (want == applied && DPGet(attributes, &STAppliedKey)) return attributes;
+    attributes = [attributes copy];
+    attributes.frame = NSOffsetRect(attributes.frame, 0, want - applied);
+    DPSet(attributes, &STAppliedKey, @(want));
+    return attributes;
+}
+
+static NSCollectionViewLayoutAttributes *STLayout_item(NSCollectionViewLayout *self, SEL _cmd, NSIndexPath *path) {
+    return STMoved(self, DPCallOriginal(STLayout_item, self, path));
+}
+
+static NSArray *STLayout_elements(NSCollectionViewLayout *self, SEL _cmd, NSRect rect) {
+    if (!DPGet(self, &STBoundaryKey)) return DPCallOriginal(STLayout_elements, self, rect);
+    NSMutableArray *moved = [NSMutableArray array];
+    for (NSCollectionViewLayoutAttributes *attributes in DPCallOriginal(STLayout_elements, self, NSInsetRect(rect, 0, -STGap))) {
+        NSCollectionViewLayoutAttributes *each = STMoved(self, attributes);
+        if (NSIntersectsRect(each.frame, rect)) [moved addObject:each];
+    }
+    return moved;
+}
+
+static NSCollectionView *STListIn(NSWindow *window) {
+    return (NSCollectionView *)DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabListCollection); });
+}
+
+// Something may have changed which tabs are shared: lay the list out again, but only if the shared set really changed.
+void STScheduleDividerUpdate(void) {
+    static NSUInteger lastHash = NSUIntegerMax;
+    NSUInteger hash = [STSharedRegistry() allTabIDs].hash ^ (NSUInteger)STActive();
+    if (hash == lastHash) return;
+    lastHash = hash;
+    for (NSWindow *window in STBrowserWindows()) [STListIn(window).collectionViewLayout invalidateLayout];
+}
+
+#pragma mark - Drags
+
+static NSArray<NSString *> *STPressedTabIDs;  // the tabs in the item under the last mouse-down
+static __weak NSCollectionView *STPressedList;
+static NSIndexPath *STPressedPath;
+static NSInteger STPressedBoundary;  // the line's index when the drag began
+static CFTimeInterval STPressedAt;
+static BOOL STCheckPending;
+static int STChecksLeft;
+
+static NSArray<NSString *> *STTabIDsInItemView(NSView *itemView) {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSView *row in STRowsInItem(itemView)) {
+        NSString *tabID = STTabIDForRow(row);
+        if (tabID) [ids addObject:tabID];
+    }
+    return ids;
+}
+
+static NSIndexPath *STPathOfTab(NSCollectionView *list, NSString *tabID) {
+    for (NSIndexPath *path in list.indexPathsForVisibleItems) {
+        NSView *view = [list itemAtIndexPath:path].view;
+        if (view && [STTabIDsInItemView(view) containsObject:tabID]) return path;
+    }
+    return nil;
+}
+
+// The dropped item takes the side of the line it landed on.
+static void STSettleDrop(NSCollectionView *list, NSArray<NSString *> *tabIDs, NSIndexPath *landed) {
+    if (landed.section != 0 || landed.item >= STPinnedCount(list)) return;  // left the pinned list: the sweep handles it
+    // Real items fill indexes below the line's old index whichever side the item came from, so landing at or past it is below.
+    BOOL below = landed.item >= STPressedBoundary;
+    STRegistry *registry = STSharedRegistry();
+    for (NSString *tabID in tabIDs) {
+        BOOL shared = [registry containsTabID:tabID];
+        if (below && !shared) [registry addTabID:tabID at:[NSDate date]];
+        if (!below && shared) [registry removeTabID:tabID];
+    }
+    STLog(@"drop of %lu tab(s) from item %ld to %ld (line at %ld): %@", (unsigned long)tabIDs.count, (long)STPressedPath.item,
+          (long)landed.item, (long)STPressedBoundary, below ? @"shared" : @"real pinned");
+    [list.collectionViewLayout invalidateLayout];
+}
+
+static void STCheckDrop(void) {
+    STCheckPending = NO;
+    NSCollectionView *list = STPressedList;
+    NSArray *tabIDs = STPressedTabIDs;
+    if (!list || !tabIDs.count || CACurrentMediaTime() - STPressedAt > 15) return;
+    if (NSEvent.pressedMouseButtons & 1) {  // still dragging
+        STCheckPending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ STCheckDrop(); });
+        return;
+    }
+    NSIndexPath *now = STPathOfTab(list, tabIDs.firstObject);
+    if (!now || [now isEqual:STPressedPath]) {
+        if (STChecksLeft-- > 0) {  // Dia may still be animating the drop into place
+            STCheckPending = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ STCheckDrop(); });
+        }
+        return;
+    }
+    STPressedTabIDs = nil;
+    STSettleDrop(list, tabIDs, now);
+}
+
+// Called before ⌘W or X acts, so an item dragged a moment ago is judged where it is now.
+void STSettlePendingDrop(void) {
+    if (STPressedTabIDs.count && !(NSEvent.pressedMouseButtons & 1)) {
+        STChecksLeft = 0;
+        STCheckDrop();
+    }
+}
+
+static void STNoteMouseDown(NSEvent *event) {
+    STPressedTabIDs = nil;
+    if (!STActive() || !STIsNormalBrowserWindow(event.window)) return;
+    NSCollectionView *list = STListIn(event.window);
+    NSIndexPath *path = list ? [list indexPathForItemAtPoint:[list convertPoint:event.locationInWindow fromView:nil]] : nil;
+    NSView *view = path ? [list itemAtIndexPath:path].view : nil;
+    NSArray *tabIDs = view ? STTabIDsInItemView(view) : nil;
+    if (!tabIDs.count) return;
+    STPressedTabIDs = tabIDs;
+    STPressedList = list;
+    STPressedPath = path;
+    NSNumber *boundary = DPGet(list.collectionViewLayout, &STBoundaryKey);
+    STPressedBoundary = boundary ? boundary.integerValue : STPinnedCount(list);
+    STPressedAt = CACurrentMediaTime();
+    STChecksLeft = 8;
+    if (!STCheckPending) {
+        STCheckPending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ STCheckDrop(); });
     }
 }
 
 void STInstallDivider(void) {
-    STLastDividerState = [NSMutableDictionary dictionary];
     DPOnLaunch(^{
-        DPHook(DPDiaTabListLayout, @selector(prepareLayout), (IMP)STLayout_prepare);
+        Class layout = objc_getClass(DPDiaTabListLayout);
+        DPHookClass(layout, @selector(prepareLayout), (IMP)STLayout_prepare);
+        DPHookClass(layout, @selector(layoutAttributesForItemAtIndexPath:), (IMP)STLayout_item);
+        DPHookClass(layout, @selector(layoutAttributesForElementsInRect:), (IMP)STLayout_elements);
     });
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
-        if (!STActive() || !event.window) return event;
-        // Find the row by position: Dia's hosting views can sit above the row in hit testing.
-        NSView *row = nil;
-        for (NSView *candidate in STRowsIn(event.window))
-            if (NSPointInRect(event.locationInWindow, [candidate convertRect:candidate.bounds toView:nil])) { row = candidate; break; }
-        STPressedTabID = row ? STTabIDForRow(row) : nil;
-        STPressedWindow = event.window;
-        STPressedAt = CACurrentMediaTime();
-        STPressedIndex = STPressedTabID ? STIndexOfTab(STRowsIn(event.window), STPressedTabID) : NSNotFound;
+        STNoteMouseDown(event);
         return event;
     }];
 }
