@@ -170,10 +170,13 @@ static void STHideDiaSeparator(NSCollectionView *list, BOOL hide) {
         if (NSHeight(layer.frame) <= 1.5 && NSWidth(layer.frame) > 20) layer.hidden = hide;
 }
 
+void STRecordLayout(NSCollectionViewLayout *layout);
+
 static void STLayout_prepare(NSCollectionViewLayout *self, SEL _cmd) {
     DPCallOriginal(STLayout_prepare, self);
     NSCollectionView *list = self.collectionView;
     if (!DPIsKind(list, DPDiaTabListCollection) || !STIsNormalBrowserWindow(list.window)) return;
+    STRecordLayout(self);
     BOOL on = STActive();
     if (!on && !DPGet(self, &STShiftKey)) return;
     NSInteger boundary = on ? STComputeBoundary(list, self) : 0;
