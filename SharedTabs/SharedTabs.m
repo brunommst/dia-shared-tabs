@@ -4,6 +4,8 @@
 extern DPPatch DPSharedTabs;
 void STInstallNewTabs(void);
 void STInstallClose(void);
+void STInstallDivider(void);
+void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
 
 static NSMenu *STPlacementChoices(void) {
@@ -44,6 +46,7 @@ static void STLogRows(void) {
 static void STInstallSharedTabs(void) {
     STInstallNewTabs();
     STInstallClose();
+    STInstallDivider();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
@@ -72,6 +75,7 @@ static NSString *STVerifySharedTabs(DPPatch *patch) {
 // Switching on shares what is already open (spec 5.7); switching off is Task 9.
 static void STApplySharedTabs(DPPatch *patch) {
     if (patch->on) STScheduleSweep();
+    STScheduleDividerUpdate();
 }
 
 DP_PATCH(DPSharedTabs) {
