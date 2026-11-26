@@ -12,7 +12,7 @@
 static const CGFloat STGap = 14;  // extra space between real pinned and shared items
 static const CGFloat STLineHeight = 2;
 
-static char STLineKey, STBoundaryKey, STShiftKey, STAppliedKey, STStatusKey, STCountKey;
+static char STLineKey, STBoundaryKey, STShiftKey, STAppliedKey, STStatusKey, STCountKey, STSeparatorKey;
 
 typedef NS_ENUM(NSInteger, STItemStatus) { STItemUnknown, STItemReal, STItemShared };
 
@@ -57,15 +57,20 @@ static NSArray<NSView *> *STRowsInItem(NSView *itemView) {
     return rows;
 }
 
+// Shared if any row is shared; real only when every row is known to be a pinned tab nobody shared.
+// A row mid-update (no tab ID, or no page yet) makes the item unknown rather than real, so the line does not jump.
 static STItemStatus STStatusOfItemView(NSView *itemView) {
     NSArray<NSView *> *rows = STRowsInItem(itemView);
     if (!rows.count) return STItemUnknown;
     STRegistry *registry = STSharedRegistry();
+    BOOL allKnown = YES;
     for (NSView *row in rows) {
         NSString *tabID = STTabIDForRow(row);
-        if (tabID && STPinnedStateOfRow(row) == 1 && [registry containsTabID:tabID]) return STItemShared;
+        int state = STPinnedStateOfRow(row);
+        if (tabID && state == 1 && [registry containsTabID:tabID]) return STItemShared;
+        if (!tabID || state != 1) allKnown = NO;
     }
-    return STItemReal;
+    return allKnown ? STItemReal : STItemUnknown;
 }
 
 // Index of the first shared item in section 0, or the pinned count when there is none (the line then sits at the end).
@@ -91,8 +96,22 @@ static NSInteger STComputeBoundary(NSCollectionView *list, NSCollectionViewLayou
     return count;
 }
 
-static CGFloat STShiftFor(NSIndexPath *path, NSInteger boundary) {
-    return (path.section == 0 && path.item < boundary) ? 0 : STGap;
+// Dia's separator item (the last of section 0) is folded away, so normal tabs sit right under the shared ones.
+static CGFloat STSeparatorHeight(NSCollectionViewLayout *layout) { return [DPGet(layout, &STSeparatorKey) doubleValue]; }
+
+static BOOL STIsSeparator(NSCollectionViewLayout *layout, NSIndexPath *path) {
+    return path.section == 0 && path.item == STPinnedCount(layout.collectionView);
+}
+
+static CGFloat STShiftFor(NSCollectionViewLayout *layout, NSIndexPath *path, NSInteger boundary) {
+    if (path.section == 0) return path.item < boundary ? 0 : STGap;
+    return STGap - STSeparatorHeight(layout);
+}
+
+static void STHideIfSeparator(NSCollectionViewLayout *layout, NSCollectionViewLayoutAttributes *attributes, BOOL on) {
+    if (!STIsSeparator(layout, attributes.indexPath)) return;
+    attributes.alpha = on ? 0 : 1;
+    attributes.hidden = on;
 }
 
 // Dia keeps its computed rows and reads them directly, so the shift goes into those cached objects, as Collapse Pinned does.
@@ -101,14 +120,15 @@ static void STAlign(NSCollectionViewLayout *layout, NSInteger boundary, BOOL on)
     double *height = DPIvar(layout, "contentHeight");
     NSCollectionViewLayoutAttributes *first = STDiaItem(layout, 0, 0);
     BOOL aligned = first && DPGet(first, &STAppliedKey) != nil;  // a fresh cache from Dia carries no gap yet
-    CGFloat before = aligned ? [DPGet(layout, &STShiftKey) doubleValue] : 0, now = on ? STGap : 0;
+    CGFloat before = aligned ? [DPGet(layout, &STShiftKey) doubleValue] : 0, now = on ? STGap - STSeparatorHeight(layout) : 0;
     for (NSInteger section = 0; section < list.numberOfSections; section++)
         for (NSInteger item = 0, count = [list numberOfItemsInSection:section]; item < count; item++) {
             NSCollectionViewLayoutAttributes *attributes = STDiaItem(layout, item, section);
             if (!attributes) continue;
-            CGFloat want = on ? STShiftFor(attributes.indexPath, boundary) : 0, applied = STApplied(attributes);
+            CGFloat want = on ? STShiftFor(layout, attributes.indexPath, boundary) : 0, applied = STApplied(attributes);
             if (want != applied) attributes.frame = NSOffsetRect(attributes.frame, 0, want - applied);
             DPSet(attributes, &STAppliedKey, @(want));
+            STHideIfSeparator(layout, attributes, on);
         }
     if (height) *height = MAX(0, *height + now - before);
     DPSet(layout, &STShiftKey, @(now));
@@ -157,6 +177,9 @@ static void STLayout_prepare(NSCollectionViewLayout *self, SEL _cmd) {
     BOOL on = STActive();
     if (!on && !DPGet(self, &STShiftKey)) return;
     NSInteger boundary = on ? STComputeBoundary(list, self) : 0;
+    NSCollectionViewLayoutAttributes *separator = STDiaItem(self, STPinnedCount(list), 0);
+    CGFloat separatorHeight = separator ? NSHeight(STDiaFrame(separator)) : 0;
+    DPSet(self, &STSeparatorKey, @(separatorHeight < 40 ? separatorHeight : 0));  // only a thin item is Dia's separator
     if (![DPGet(self, &STBoundaryKey) isEqual:@(boundary)])
         STLog(@"line in %@ at item %ld of %ld", list.window.title, (long)boundary, (long)STPinnedCount(list));
     DPSet(self, &STBoundaryKey, on ? @(boundary) : nil);
@@ -169,11 +192,13 @@ static void STLayout_prepare(NSCollectionViewLayout *self, SEL _cmd) {
 static NSCollectionViewLayoutAttributes *STMoved(NSCollectionViewLayout *layout, NSCollectionViewLayoutAttributes *attributes) {
     NSNumber *boundary = DPGet(layout, &STBoundaryKey);
     if (!attributes || !boundary) return attributes;
-    CGFloat want = STShiftFor(attributes.indexPath, boundary.integerValue), applied = STApplied(attributes);
-    if (want == applied && DPGet(attributes, &STAppliedKey)) return attributes;
+    CGFloat want = STShiftFor(layout, attributes.indexPath, boundary.integerValue), applied = STApplied(attributes);
+    BOOL separator = STIsSeparator(layout, attributes.indexPath);
+    if (want == applied && DPGet(attributes, &STAppliedKey) && !separator) return attributes;
     attributes = [attributes copy];
     attributes.frame = NSOffsetRect(attributes.frame, 0, want - applied);
     DPSet(attributes, &STAppliedKey, @(want));
+    STHideIfSeparator(layout, attributes, YES);
     return attributes;
 }
 
@@ -186,7 +211,7 @@ static NSArray *STLayout_elements(NSCollectionViewLayout *self, SEL _cmd, NSRect
     NSMutableArray *moved = [NSMutableArray array];
     for (NSCollectionViewLayoutAttributes *attributes in DPCallOriginal(STLayout_elements, self, NSInsetRect(rect, 0, -STGap))) {
         NSCollectionViewLayoutAttributes *each = STMoved(self, attributes);
-        if (NSIntersectsRect(each.frame, rect)) [moved addObject:each];
+        if (NSIntersectsRect(each.frame, rect) && !each.hidden) [moved addObject:each];
     }
     return moved;
 }
