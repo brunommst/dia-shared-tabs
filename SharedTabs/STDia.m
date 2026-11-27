@@ -106,14 +106,14 @@ NSMenuItem *STShownItem(NSMenu *menu, NSString *title) {
 STRowKind STKindOfRow(NSView *row) {
     if (!row) return STRowUnknown;
     if (DPIsKind(row, DPDiaPinnedTab)) return STRowFavorite;
-    __attribute__((objc_precise_lifetime)) NSMenu *menu = DPTabContextMenu(row);
+    __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
     if (STShownItem(menu, STUnpinTitle)) return STRowPinned;
     if (STShownItem(menu, STPinTitle)) return STRowNormal;
     return STRowUnknown;
 }
 
 BOOL STRunMenuItem(NSView *row, NSString *title) {
-    __attribute__((objc_precise_lifetime)) NSMenu *menu = row ? DPTabContextMenu(row) : nil;
+    __attribute__((objc_precise_lifetime)) NSMenu *menu = row ? STInternalMenu(row) : nil;
     NSMenuItem *item = STShownItem(menu, title);
     if (!item) return NO;
     [item.menu performActionForItemAtIndex:[item.menu indexOfItem:item]];

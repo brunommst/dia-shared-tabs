@@ -5,6 +5,8 @@ extern DPPatch DPSharedTabs;
 void STInstallNewTabs(void);
 void STInstallClose(void);
 void STInstallLine(void);
+void STInstallQuirks(void);
+void STInstallDebug(void);
 void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
 
@@ -44,7 +46,7 @@ static void STLogRows(void) {
     STLog(@"---- rows in %@ normal=%d id=%@ browserWindows=%lu", front.title, STIsNormalBrowserWindow(front), STWindowID(front),
           (unsigned long)STBrowserWindows().count);
     for (NSView *row in STRowsIn(front)) {
-        __attribute__((objc_precise_lifetime)) NSMenu *menu = DPTabContextMenu(row);
+        __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
         id state = DPTabState(row);
         STLog(@"row kind=%ld id=%@ selected=%d registered=%d uuids=%@ %@ %@", (long)STKindOfRow(row), STTabIDForRow(row),
               DPStateSelected(state), [STSharedRegistry() containsTabID:STTabIDForRow(row) ?: @""],
@@ -67,6 +69,8 @@ static void STInstallSharedTabs(void) {
     STInstallNewTabs();
     STInstallClose();
     STInstallLine();
+    STInstallQuirks();
+    STInstallDebug();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); STLogGroups(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
@@ -79,7 +83,7 @@ static NSString *STVerifySharedTabs(DPPatch *patch) {
     for (NSWindow *window in STBrowserWindows()) {
         for (NSView *row in STRowsIn(window)) {
             any = YES;
-            __attribute__((objc_precise_lifetime)) NSMenu *menu = DPTabContextMenu(row);
+            __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
             if (STShownItem(menu, STPinTitle) || STShownItem(menu, STUnpinTitle)) {
                 STSetDiaHealthy(YES);
                 return nil;
