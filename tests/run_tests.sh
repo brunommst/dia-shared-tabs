@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 setopt null_glob
-sources=(SharedTabs/STRegistry.m SharedTabs/STRules.m)
+sources=(SharedTabs/STRegistry.m SharedTabs/STRules.m SharedTabs/STLineRules.m)
 existing=()
 for f in $sources; do [[ -f $f ]] && existing+=$f; done
 tests=(tests/*Tests.m)

@@ -1,0 +1,71 @@
+#import "TestMain.h"
+#import "STLineRules.h"
+
+static NSString *const A = @"AAAAAAAA-0000-0000-0000-000000000001";
+static NSString *const B = @"BBBBBBBB-0000-0000-0000-000000000002";
+static NSString *const C = @"CCCCCCCC-0000-0000-0000-000000000003";
+static NSString *const G = @"99999999-0000-0000-0000-000000000009";
+
+static NSString *STEntry(NSString *kind, NSString *uuid, NSString *section, int index, NSString *parent) {
+    NSString *ancestry = parent ? [NSString stringWithFormat:@"TabSurface.TabSurfaceIndexPath.GroupComponent(groupID: %@, index: 0)", parent] : @"";
+    return [NSString stringWithFormat:@"    \"TabModels.TabItem.ID.%@(%@)\" = \"TabSurface.TabSurfaceIndexPath(sectionID: TabModels.TabCollectionGroupedOutlineModel.SectionID.%@, ancestorIndexInSection: %d, groupAncestry: [%@])\";\n",
+                                      kind, uuid, section, index, ancestry];
+}
+
+ST_TEST(testParseOutlineRootsInOrderAndChildren) {
+    NSString *text = [@[ @"{\n", STEntry(@"tab", C, @"pinned", 2, nil), STEntry(@"group", G, @"pinned", 0, nil),
+                         STEntry(@"tab", A, @"pinned", 0, G), STEntry(@"tab", B, @"pinned", 1, nil),
+                         STEntry(@"tab", @"DDDDDDDD-0000-0000-0000-000000000004", @"favorites", 0, nil), @"}" ] componentsJoinedByString:@""];
+    NSArray *roots = nil;
+    NSDictionary *rootOf = STParseOutline(text, &roots);
+    NSArray *expectedRoots = @[ [@"group:" stringByAppendingString:G], [@"tab:" stringByAppendingString:B], [@"tab:" stringByAppendingString:C] ];
+    ST_ASSERT_EQ(roots, expectedRoots);
+    ST_ASSERT_EQ(rootOf[[@"tab:" stringByAppendingString:A]], [@"group:" stringByAppendingString:G]);
+    ST_ASSERT_EQ(rootOf[[@"tab:" stringByAppendingString:B]], [@"tab:" stringByAppendingString:B]);
+    ST_ASSERT(rootOf[@"tab:DDDDDDDD-0000-0000-0000-000000000004"] == nil);  // favourites are not in the pinned list
+}
+
+ST_TEST(testParseOutlineEmpty) {
+    NSArray *roots = nil;
+    ST_ASSERT(STParseOutline(@"", &roots) == nil);
+    ST_ASSERT(STParseOutline(nil, &roots) == nil);
+}
+
+ST_TEST(testMovedRootSingleMove) {
+    ST_ASSERT_EQ(STMovedRoot(@[ @"a", @"b", @"c", @"d" ], @[ @"a", @"c", @"d", @"b" ], nil), @"b");
+    ST_ASSERT_EQ(STMovedRoot(@[ @"a", @"b", @"c", @"d" ], @[ @"d", @"a", @"b", @"c" ], nil), @"d");
+}
+
+ST_TEST(testMovedRootSwapNeedsPressed) {
+    ST_ASSERT(STMovedRoot(@[ @"a", @"b" ], @[ @"b", @"a" ], nil) == nil);
+    ST_ASSERT_EQ(STMovedRoot(@[ @"a", @"b" ], @[ @"b", @"a" ], @"a"), @"a");
+}
+
+ST_TEST(testMovedRootIgnoresSameOrAddedOrRemoved) {
+    ST_ASSERT(STMovedRoot(@[ @"a", @"b" ], @[ @"a", @"b" ], nil) == nil);
+    ST_ASSERT(STMovedRoot(@[ @"a", @"b" ], @[ @"a", @"b", @"c" ], nil) == nil);
+    ST_ASSERT(STMovedRoot(@[ @"a", @"b", @"c" ], @[ @"a", @"c" ], nil) == nil);
+}
+
+ST_TEST(testSideByNeighbours) {
+    NSSet *real = [NSSet setWithArray:@[ @"r1", @"r2" ]];
+    // Shared item directly above: shared.
+    ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"r1", @"r2", @"s1", @"x" ], @"x", real), STSideShared);
+    // Real item directly below: real.
+    ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"x", @"r1", @"r2", @"s1" ], @"x", real), STSideReal);
+    ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"r1", @"x", @"r2", @"s1" ], @"x", real), STSideReal);
+    // Between the last real and the first shared item: the pointer decides.
+    ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"r1", @"r2", @"x", @"s1" ], @"x", real), STSideAtLine);
+    // Nothing real at all, dropped first: at the line.
+    ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"x", @"s1" ], @"x", [NSSet set]), STSideAtLine);
+    // The moved item's own old status never counts as a neighbour.
+    ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"r1", @"x", @"s1" ], @"x", [NSSet setWithArray:@[ @"r1", @"x" ]]), STSideAtLine);
+}
+
+ST_TEST(testFirstSharedIndex) {
+    NSSet *real = [NSSet setWithArray:@[ @"r1", @"r2" ]];
+    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"r1", @"r2", @"s1", @"s2" ], real), 2);
+    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"r1", @"r2" ], real), 2);
+    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"s1", @"r1" ], real), 0);
+    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[], real), 0);
+}

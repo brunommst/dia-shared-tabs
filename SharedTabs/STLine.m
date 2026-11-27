@@ -1,0 +1,449 @@
+// The line between real pinned items and shared items (written from scratch; replaces STDivider.m).
+//
+// What it relies on (checked with the recorder in Dia 1.58.2):
+// - The sidebar list's data source keeps Dia's own item list: dataSource._impl answers itemIdentifierForIndexPath:
+//   and sectionIdentifiers, view-free. Pinned section items read ".tab(UUID)", ".tabGroupHeader(UUID)", and the last one
+//   ".separator(... pinned)".
+// - TabListView.appliedOutlineModel.indexPaths maps every tab and group to its root position (ancestorIndexInSection)
+//   and its parent groups (groupAncestry), collapsed children included.
+// - Sidebar cells cannot be trusted during layout, and their row IDs are a different kind of ID than the list's.
+//
+// The rule:
+// - Root items are loose pinned tabs and whole groups. A group's tabs always follow the group.
+// - "Real" roots are listed in one saved set. The line sits above the first root that is not real.
+//   Everything below the line is shared, including anything new Dia adds to the pinned list.
+// - Opening, closing or peeking a group never changes the roots, so the line cannot move for that.
+// - When a root moves (a drag), it takes the side it landed on: its neighbours decide, and right at the line the
+//   pointer decides (above or below the drawn line).
+#import "STDia.h"
+#import "STLog.h"
+#import "STLineRules.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+static const CGFloat STGap = 14;
+static const CGFloat STLineHeight = 2;
+static NSString *const STRealKey = @"sharedTabs.realRoots";
+static NSString *const STKnownKey = @"sharedTabs.knownRoots";
+
+static char STPlanKey, STLedgerKey, STHeightKey, STLineKey, STOrderKey, STSignatureKey, STWantedKey;
+
+#pragma mark - Saved state
+
+static NSMutableSet<NSString *> *STReal, *STKnown;
+static NSUInteger STGeneration;  // bumped whenever the real set changes, so cached plans are rebuilt
+
+static void STLoadSets(void) {
+    if (STReal) return;
+    STReal = [NSMutableSet setWithArray:[DPSettingsDefaults() arrayForKey:STRealKey] ?: @[]];
+    STKnown = [NSMutableSet setWithArray:[DPSettingsDefaults() arrayForKey:STKnownKey] ?: @[]];
+}
+
+static void STSaveSets(void) {
+    STGeneration++;
+    [DPSettingsDefaults() setObject:STReal.allObjects forKey:STRealKey];
+    [DPSettingsDefaults() setObject:STKnown.allObjects forKey:STKnownKey];
+}
+
+#pragma mark - Dia's item list
+
+static id STImpl(NSCollectionView *list) {
+    id source = list.dataSource;
+    Ivar ivar = source ? class_getInstanceVariable(object_getClass(source), "_impl") : NULL;
+    id impl = ivar ? object_getIvar(source, ivar) : nil;
+    return [impl respondsToSelector:@selector(itemIdentifierForIndexPath:)] && [impl respondsToSelector:@selector(sectionIdentifiers)] ? impl : nil;
+}
+
+// "tab:UUID", "group:UUID", "separator", or nil.
+static NSString *STKeyOfName(NSString *name) {
+    if (!name) return nil;
+    if ([name containsString:@".separator("]) return @"separator";
+    NSString *uuid = DPUUIDsIn(name).firstObject;
+    if (!uuid) return nil;
+    if ([name containsString:@".tabGroupHeader("]) return [@"group:" stringByAppendingString:uuid];
+    if ([name containsString:@".tab("]) return [@"tab:" stringByAppendingString:uuid];
+    return nil;
+}
+
+static NSString *STItemKey(id impl, NSIndexPath *path) {
+    id item = ((id (*)(id, SEL, id))objc_msgSend)(impl, @selector(itemIdentifierForIndexPath:), path);
+    return STKeyOfName([item description]);
+}
+
+static NSInteger STPinnedSection(NSCollectionView *list, id impl) {
+    NSArray *sections = ((NSArray * (*)(id, SEL)) objc_msgSend)(impl, @selector(sectionIdentifiers));
+    for (NSUInteger s = 0; s < sections.count && (NSInteger)s < list.numberOfSections; s++) {
+        NSString *name = [sections[s] description];
+        if ([name containsString:@"tabSection("] && [name containsString:@"SectionID.pinned"]) return (NSInteger)s;
+    }
+    return NSNotFound;
+}
+
+static NSView *STTabListViewOf(NSView *view) {
+    Class tabList = objc_getClass(DPDiaTabList);
+    while (view && ![view isKindOfClass:tabList]) view = view.superview;
+    return view;
+}
+
+// Each pinned tab or group key -> its root key, from Dia's outline model. Roots in order go to *roots.
+static NSDictionary<NSString *, NSString *> *STOutlineRoots(NSCollectionView *list, NSArray<NSString *> **roots) {
+    NSView *tabList = STTabListViewOf(list);
+    id outline = tabList ? DPSwiftValue(tabList, @"appliedOutlineModel") : nil;
+    return STParseOutline(outline ? [DPSwiftValue(outline, @"indexPaths") description] : nil, roots);
+}
+
+#pragma mark - Plan: where the line goes in one list
+
+@interface STPlan : NSObject
+@property (nonatomic) NSInteger section, lineItem, separatorItem;  // lineItem: flat index the line sits above
+@property (nonatomic, copy) NSArray<NSString *> *roots;           // root keys in order
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *rootOf;
+@property (nonatomic, copy) NSSet<NSString *> *sharedRoots;
+@property (nonatomic) CGFloat separatorHeight;
+@end
+@implementation STPlan
+@end
+
+typedef NSCollectionViewLayoutAttributes *(*STItemIMP)(id, SEL, NSIndexPath *);
+
+static NSCollectionViewLayoutAttributes *STCached(NSCollectionViewLayout *layout, NSInteger item, NSInteger section) {
+    static STItemIMP imp;
+    if (!imp) imp = (STItemIMP)DPDiaIMP(objc_getClass(DPDiaTabListLayout), @selector(layoutAttributesForItemAtIndexPath:));
+    return imp ? imp(layout, @selector(layoutAttributesForItemAtIndexPath:), [NSIndexPath indexPathForItem:item inSection:section]) : nil;
+}
+
+static NSMapTable *STLedger(NSCollectionViewLayout *layout) {
+    NSMapTable *ledger = DPGet(layout, &STLedgerKey);
+    if (!ledger) DPSet(layout, &STLedgerKey, ledger = [NSMapTable weakToStrongObjectsMapTable]);
+    return ledger;
+}
+
+// Dia's own frame for a cached object, without the shift Shared Tabs wrote into it.
+static NSRect STDiaFrame(NSCollectionViewLayout *layout, NSCollectionViewLayoutAttributes *attributes) {
+    NSArray *entry = [STLedger(layout) objectForKey:attributes];
+    NSRect frame = attributes.frame;
+    if (entry && NSEqualRects(frame, [entry[0] rectValue])) frame.origin.y -= [entry[1] doubleValue];
+    return frame;
+}
+
+static NSView *STLineView(NSCollectionView *list, BOOL create) {
+    NSView *line = DPGet(list, &STLineKey);
+    if (!line && create) {
+        line = [[NSView alloc] initWithFrame:NSZeroRect];
+        line.wantsLayer = YES;
+        DPSet(list, &STLineKey, line);
+    }
+    if (line && create && line.superview != list) [list addSubview:line];
+    return line;
+}
+
+static CGFloat STLineMidY(NSCollectionView *list) {
+    NSView *line = STLineView(list, NO);
+    return line && !line.hidden ? NSMidY(line.frame) : NAN;
+}
+
+static NSString *STPressedRoot;  // root under the last mouse-down, to break ties when two neighbours swap places
+
+// A root moved between two passes: give it the side it landed on.
+static void STDecideMove(NSString *moved, NSArray<NSString *> *roots, NSCollectionView *list, CGFloat lineY) {
+    NSMutableSet *others = [STReal mutableCopy];
+    [others removeObject:moved];  // its old status says nothing about where it is now
+    STSide side = STSideByNeighbours(roots, moved, others);
+    NSString *why = side == STSideShared ? @"shared item above" : @"real item below";
+    if (side == STSideAtLine) {
+        // Right at the line: the pointer says which side.
+        NSWindow *window = list.window;
+        NSPoint inList = [list convertPoint:[window convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
+        if (!NSPointInRect(inList, list.visibleRect) || isnan(lineY)) {
+            STLog(@"move %@: at the line, pointer not over the list; unchanged", moved);
+            return;
+        }
+        BOOL above = list.isFlipped ? inList.y < lineY : inList.y > lineY;
+        side = above ? STSideReal : STSideShared;
+        why = above ? @"at the line, pointer above it" : @"at the line, pointer below it";
+    }
+    BOOL real = side == STSideReal, was = [STReal containsObject:moved];
+    if (real) [STReal addObject:moved];
+    else [STReal removeObject:moved];
+    if (real != was) STSaveSets();
+    STLog(@"move %@ -> %@ (%@)", moved, real ? @"real" : @"shared", why);
+}
+
+static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list) {
+    id impl = STImpl(list);
+    if (!impl) return nil;
+    NSInteger section = STPinnedSection(list, impl);
+    if (section == NSNotFound) return nil;
+    NSArray<NSString *> *roots = nil;
+    NSDictionary *rootOf = STOutlineRoots(list, &roots);
+    if (!rootOf) return nil;
+    STLoadSets();
+
+    // First sight of these roots (first run): everything above the first shared tab is real.
+    BOOL seen = NO;
+    for (NSString *root in roots) seen |= [STKnown containsObject:root];
+    if (!seen && roots.count) {
+        [STReal addObjectsFromArray:roots];  // safe side until the seed below runs with live cells
+        [STKnown addObjectsFromArray:roots];
+        STSaveSets();
+        STLog(@"first sight of %lu roots: all real until seeded", (unsigned long)roots.count);
+    }
+
+    // A drag: the same roots in a new order. A root that appeared (a tab dragged out of a folder or in from the normal
+    // tabs, a folder ungrouped) is placed the same way; a brand-new pin lands at the bottom, below shared items.
+    // Decided once, in the window being used.
+    NSArray *previous = DPGet(layout, &STOrderKey);
+    if (previous && list.window.isKeyWindow && ![previous isEqualToArray:roots]) {
+        NSString *moved = STMovedRoot(previous, roots, STPressedRoot);
+        if (moved) STDecideMove(moved, roots, list, STLineMidY(list));
+        else
+            for (NSString *root in roots)
+                if (![previous containsObject:root]) STDecideMove(root, roots, list, STLineMidY(list));
+    }
+    DPSet(layout, &STOrderKey, roots);
+    BOOL newKnown = NO;
+    for (NSString *root in roots)
+        if (![STKnown containsObject:root]) { [STKnown addObject:root]; newKnown = YES; }
+    if (newKnown) STSaveSets();
+
+    // The line goes above the first root that is not real; everything from there down is shared.
+    NSUInteger firstShared = STFirstSharedIndex(roots, STReal);
+    NSSet *shared = [NSSet setWithArray:[roots subarrayWithRange:NSMakeRange(firstShared, roots.count - firstShared)]];
+
+    STPlan *plan = [STPlan new];
+    plan.section = section;
+    plan.roots = roots;
+    plan.rootOf = rootOf;
+    plan.sharedRoots = shared;
+    NSInteger count = [list numberOfItemsInSection:section];
+    plan.lineItem = NSNotFound;
+    plan.separatorItem = NSNotFound;
+    for (NSInteger i = 0; i < count; i++) {
+        NSString *key = STItemKey(impl, [NSIndexPath indexPathForItem:i inSection:section]);
+        if ([key isEqualToString:@"separator"]) { plan.separatorItem = i; continue; }
+        NSString *root = key ? (rootOf[key] ?: key) : nil;
+        if (plan.lineItem == NSNotFound && root && [shared containsObject:root]) plan.lineItem = i;
+    }
+    if (plan.lineItem == NSNotFound) plan.lineItem = plan.separatorItem != NSNotFound ? plan.separatorItem : count;
+    NSCollectionViewLayoutAttributes *separator = plan.separatorItem != NSNotFound ? STCached(layout, plan.separatorItem, section) : nil;
+    plan.separatorHeight = separator ? NSHeight(STDiaFrame(layout, separator)) : 0;
+    return plan;
+}
+
+#pragma mark - Gap and line
+
+static CGFloat STWant(STPlan *plan, NSIndexPath *path) {
+    if (!plan || path.section < plan.section) return 0;
+    if (path.section == plan.section) return path.item >= plan.lineItem ? STGap : 0;
+    return STGap - plan.separatorHeight;  // Dia's separator is folded away, so normal tabs sit right under shared ones
+}
+
+// Shift Dia's cached attributes in place (Dia reads them directly). The ledger knows what Shared Tabs wrote, so a kept
+// object is never shifted twice and a rebuilt one starts from Dia's frame.
+static void STApply(NSCollectionViewLayout *layout, STPlan *plan) {
+    NSCollectionView *list = layout.collectionView;
+    NSMapTable *ledger = STLedger(layout);
+    CGFloat bottomShift = 0;
+    for (NSInteger s = 0; s < list.numberOfSections; s++) {
+        for (NSInteger i = 0, count = [list numberOfItemsInSection:s]; i < count; i++) {
+            NSCollectionViewLayoutAttributes *a = STCached(layout, i, s);
+            if (!a) continue;
+            NSRect base = STDiaFrame(layout, a);
+            CGFloat want = STWant(plan, a.indexPath);
+            BOOL separator = plan && s == plan.section && i == plan.separatorItem;
+            NSRect frame = NSOffsetRect(base, 0, want);
+            if (!NSEqualRects(a.frame, frame)) a.frame = frame;
+            if (separator || [ledger objectForKey:a]) {
+                a.hidden = separator;
+                a.alpha = separator ? 0 : 1;
+            }
+            [ledger setObject:@[ [NSValue valueWithRect:frame], @(want) ] forKey:a];
+            bottomShift = want;
+        }
+    }
+    double *height = DPIvar(layout, "contentHeight");
+    if (height) {
+        NSArray *written = DPGet(layout, &STHeightKey);
+        double base = written && *height == [written[0] doubleValue] ? *height - [written[1] doubleValue] : *height;
+        *height = MAX(0, base + bottomShift);
+        DPSet(layout, &STHeightKey, @[ @(*height), @(bottomShift) ]);
+    }
+
+    NSView *line = STLineView(list, plan != nil);
+    if (!plan) {
+        line.hidden = YES;
+        return;
+    }
+    NSCollectionViewLayoutAttributes *below = STCached(layout, plan.lineItem, plan.section);
+    if (!below) {
+        line.hidden = YES;
+        return;
+    }
+    NSRect frame = STDiaFrame(layout, below);
+    CGFloat y = list.isFlipped ? NSMinY(frame) + STGap / 2 - STLineHeight / 2 : NSMaxY(frame) - STGap / 2 - STLineHeight / 2;
+    [list.effectiveAppearance performAsCurrentDrawingAppearance:^{ line.layer.backgroundColor = NSColor.separatorColor.CGColor; }];
+    DPWithoutAnimation(^{
+        line.frame = NSMakeRect(12, y, NSWidth(list.bounds) - 24, STLineHeight);
+        line.hidden = NO;
+    });
+}
+
+#pragma mark - Hooks
+
+// Only a YES is remembered: a window can be laid out before it is shown.
+static BOOL STListWanted(NSCollectionViewLayout *layout, NSCollectionView *list) {
+    if (!DPIsKind(list, DPDiaTabListCollection) || !list.window) return NO;
+    if (DPGet(layout, &STWantedKey) == list.window) return YES;
+    if (!DPIsKind(list.window, DPDiaWindow) || !STIsNormalBrowserWindow(list.window)) return NO;
+    DPSet(layout, &STWantedKey, list.window);
+    return YES;
+}
+
+// Cheap fingerprint of the list: item counts, the pinned items' identity objects (Dia keeps the same objects until it
+// applies a new list), and the real-set generation.
+static NSString *STSignature(NSCollectionView *list) {
+    id impl = STImpl(list);
+    if (!impl) return nil;
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"g%lu", (unsigned long)STGeneration];
+    for (NSInteger s = 0; s < list.numberOfSections; s++) {
+        NSInteger count = [list numberOfItemsInSection:s];
+        [signature appendFormat:@"|%ld:", (long)count];
+        for (NSInteger i = 0; i < count && s == 0; i++)
+            [signature appendFormat:@"%p,", ((id (*)(id, SEL, id))objc_msgSend)(impl, @selector(itemIdentifierForIndexPath:), [NSIndexPath indexPathForItem:i inSection:s])];
+    }
+    return signature;
+}
+
+static void STLayout_prepare(NSCollectionViewLayout *self, SEL _cmd) {
+    DPCallOriginal(STLayout_prepare, self);
+    NSCollectionView *list = self.collectionView;
+    BOOL had = DPGet(self, &STPlanKey) != nil || DPGet(self, &STHeightKey) != nil;
+    if (!STListWanted(self, list) || !STActive()) {
+        if (had) {  // switched off: put everything back
+            STApply(self, nil);
+            DPSet(self, &STPlanKey, nil);
+            DPSet(self, &STHeightKey, nil);
+        }
+        return;
+    }
+    STPlan *old = DPGet(self, &STPlanKey);
+    NSString *signature = STSignature(list);
+    BOOL same = old && signature && [DPGet(self, &STSignatureKey) isEqualToString:signature];
+    STPlan *plan = same ? old : STMakePlan(self, list);
+    DPSet(self, &STSignatureKey, same ? signature : STSignature(list));
+    if (plan && (!old || old.lineItem != plan.lineItem || ![old.sharedRoots isEqualToSet:plan.sharedRoots] || ![old.roots isEqualToArray:plan.roots])) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSString *root in plan.roots)
+            [names addObject:[NSString stringWithFormat:@"%@%@%@", [root hasPrefix:@"group"] ? @"G" : @"T",
+                                                       [root substringWithRange:NSMakeRange([root rangeOfString:@":"].location + 1, 4)],
+                                                       [plan.sharedRoots containsObject:root] ? @"s" : @"r"]];
+        STLog(@"line in %@ above item %ld: %@", list.window.title, (long)plan.lineItem, [names componentsJoinedByString:@" "]);
+    }
+    DPSet(self, &STPlanKey, plan);
+    STApply(self, plan);
+}
+
+// Dia sometimes rebuilds its cache without prepareLayout: if the first pinned object lost our frame, apply again.
+static NSArray *STLayout_elements(NSCollectionViewLayout *self, SEL _cmd, NSRect rect) {
+    STPlan *plan = DPGet(self, &STPlanKey);
+    if (plan) {
+        NSCollectionViewLayoutAttributes *probe = STCached(self, plan.lineItem, plan.section);
+        NSArray *entry = probe ? [STLedger(self) objectForKey:probe] : nil;
+        if (probe && (!entry || !NSEqualRects(probe.frame, [entry[0] rectValue]))) STApply(self, plan);
+    }
+    if (!plan) return DPCallOriginal(STLayout_elements, self, rect);
+    // Rows moved down by the gap can sit just outside what Dia would match, and the folded separator stays out.
+    NSMutableArray *shown = [NSMutableArray array];
+    for (NSCollectionViewLayoutAttributes *a in DPCallOriginal(STLayout_elements, self, NSInsetRect(rect, 0, -STGap))) {
+        BOOL separator = a.indexPath.section == plan.section && a.indexPath.item == plan.separatorItem;
+        if (!separator && NSIntersectsRect(a.frame, rect)) [shown addObject:a];
+    }
+    return shown;
+}
+
+#pragma mark - Questions from other parts of Shared Tabs
+
+static NSCollectionView *STListOf(NSView *view) {
+    for (NSView *v = view.superview; v; v = v.superview)
+        if (DPIsKind(v, DPDiaTabListCollection)) return (NSCollectionView *)v;
+    return nil;
+}
+
+static NSString *STRootOfRow(NSView *row, STPlan **planOut) {
+    NSCollectionView *list = STListOf(row);
+    STPlan *plan = list ? DPGet(list.collectionViewLayout, &STPlanKey) : nil;
+    id impl = list ? STImpl(list) : nil;
+    if (!plan || !impl) return nil;
+    for (NSCollectionViewItem *item in list.visibleItems) {
+        if (![row isDescendantOf:item.view]) continue;
+        NSIndexPath *path = [list indexPathForItem:item];
+        if (!path || path.section != plan.section) return nil;
+        NSString *key = STItemKey(impl, path);
+        if (planOut) *planOut = plan;
+        return key ? (plan.rootOf[key] ?: key) : nil;
+    }
+    return nil;
+}
+
+// Below the line? Read outside layout, when cells are current.
+BOOL STRowIsShared(NSView *row) {
+    STPlan *plan = nil;
+    NSString *root = STRootOfRow(row, &plan);
+    return root && [plan.sharedRoots containsObject:root];
+}
+
+void STScheduleDividerUpdate(void) {
+    static BOOL pending;
+    if (pending) return;
+    pending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pending = NO;
+        for (NSView *list in DPFindViews(DPDiaTabListCollection)) [((NSCollectionView *)list).collectionViewLayout invalidateLayout];
+    });
+}
+
+void STSettlePendingDrop(void) {}  // moves are decided inside the layout pass that shows them
+
+// First run only: roots above the first row Shared Tabs pinned are real; that row's root and everything after are shared.
+static void STSeedFromCells(void) {
+    if ([DPSettingsDefaults() boolForKey:@"sharedTabs.seeded"]) return;
+    STLoadSets();
+    for (NSView *view in DPFindViews(DPDiaTabListCollection)) {
+        NSCollectionView *list = (NSCollectionView *)view;
+        STPlan *plan = DPGet(list.collectionViewLayout, &STPlanKey);
+        if (!plan) continue;
+        NSUInteger firstShared = NSNotFound;
+        for (NSView *row in STRowsIn(list.window)) {
+            if (![STSharedRegistry() containsTabID:STTabIDForRow(row) ?: @""]) continue;
+            NSString *root = STRootOfRow(row, NULL);
+            NSUInteger at = root ? [plan.roots indexOfObject:root] : NSNotFound;
+            if (at != NSNotFound) firstShared = MIN(firstShared, at);
+        }
+        if (firstShared == NSNotFound) continue;
+        for (NSUInteger i = firstShared; i < plan.roots.count; i++) [STReal removeObject:plan.roots[i]];
+        STLog(@"seeded %@: %lu real, %lu shared", list.window.title, (unsigned long)firstShared, (unsigned long)(plan.roots.count - firstShared));
+    }
+    STSaveSets();
+    [DPSettingsDefaults() setBool:YES forKey:@"sharedTabs.seeded"];
+    STScheduleDividerUpdate();
+}
+
+void STInstallLine(void) {
+    DPOnLaunch(^{
+        Class layout = objc_getClass(DPDiaTabListLayout);
+        DPHookClass(layout, @selector(prepareLayout), (IMP)STLayout_prepare);
+        DPHookClass(layout, @selector(layoutAttributesForElementsInRect:), (IMP)STLayout_elements);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ STSeedFromCells(); });
+    });
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
+        STPressedRoot = nil;
+        NSView *hit = [event.window.contentView hitTest:[event.window.contentView convertPoint:event.locationInWindow fromView:nil]];
+        NSCollectionView *list = hit ? STListOf(hit) : nil;
+        STPlan *plan = list ? DPGet(list.collectionViewLayout, &STPlanKey) : nil;
+        id impl = list ? STImpl(list) : nil;
+        NSIndexPath *path = plan && impl ? [list indexPathForItemAtPoint:[list convertPoint:event.locationInWindow fromView:nil]] : nil;
+        NSString *key = path && path.section == plan.section ? STItemKey(impl, path) : nil;
+        STPressedRoot = key ? (plan.rootOf[key] ?: key) : nil;
+        return event;
+    }];
+}

@@ -96,7 +96,7 @@ NSView *STRowForTabID(NSWindow *window, NSString *tabID) {
 NSMenuItem *STShownItem(NSMenu *menu, NSString *title) {
     for (NSMenuItem *item in menu.itemArray) {
         if (item.hidden) continue;
-        if ([item.title isEqualToString:title]) return item.enabled && item.target ? item : nil;
+        if ([item.title caseInsensitiveCompare:title] == NSOrderedSame) return item.enabled && item.target ? item : nil;
         NSMenuItem *inner = item.submenu ? STShownItem(item.submenu, title) : nil;
         if (inner) return inner;
     }

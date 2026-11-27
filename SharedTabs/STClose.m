@@ -6,7 +6,7 @@
 #import <objc/message.h>
 
 static NSMutableSet<NSString *> *STClosingIDs;
-void STSettlePendingDrop(void);
+BOOL STRowIsShared(NSView *row);
 
 BOOL STIsClosing(NSString *tabID) { return tabID && [STClosingIDs containsObject:tabID]; }
 
@@ -37,22 +37,42 @@ static void STFinishClose(NSString *tabID, NSWindow *window, int tries) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 50), dispatch_get_main_queue(), ^{ STFinishClose(tabID, window, tries - 1); });
 }
 
+static void STUnpinThenClose(NSString *tabID, NSWindow *window, int tries) {
+    NSView *row = STRowForTabID(window, tabID);
+    __block BOOL unpinned = NO;
+    if (row) DPWithoutAnimation(^{ unpinned = STRunMenuItem(row, STUnpinTitle); });
+    if (unpinned) {
+        [STSharedRegistry() removeTabID:tabID];
+        STFinishClose(tabID, window, 50);
+        return;
+    }
+    if (tries <= 0) {
+        [STClosingIDs removeObject:tabID];
+        STLog(@"close %@: Unpin never became available; nothing closed", tabID);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ STUnpinThenClose(tabID, window, tries - 1); });
+}
+
+// A shared tab below the line: Unpin, then the normal tab's own close. A tab inside a shared group leaves the group first.
 BOOL STCloseShared(NSView *row) {
     NSString *tabID = STTabIDForRow(row);
-    if (!tabID || !STActive() || ![STSharedRegistry() containsTabID:tabID] || STIsClosing(tabID)) return NO;
-    if (STPinnedStateOfRow(row) != 1) return NO;  // no longer pinned (grouped or dragged out): Dia's own close applies
+    if (!tabID || !STActive() || STIsClosing(tabID) || STPinnedStateOfRow(row) != 1 || !STRowIsShared(row)) return NO;
     NSWindow *window = row.window;
     [STClosingIDs addObject:tabID];
-    __block BOOL unpinned = NO;
-    DPWithoutAnimation(^{ unpinned = STRunMenuItem(row, STUnpinTitle); });
-    if (!unpinned) {
-        [STClosingIDs removeObject:tabID];
-        STLog(@"close %@: Unpin not available; nothing done", tabID);
-        return YES;  // a pinned tab's ⌘W does nothing anyway
+    if (STRunMenuItem(row, STUnpinTitle)) {
+        [STSharedRegistry() removeTabID:tabID];
+        STFinishClose(tabID, window, 50);
+        return YES;
     }
-    [STSharedRegistry() removeTabID:tabID];
-    STFinishClose(tabID, window, 50);
-    return YES;
+    if (STRunMenuItem(row, @"Remove from Group")) {
+        STLog(@"close %@: left its group first", tabID);
+        STUnpinThenClose(tabID, window, 10);
+        return YES;
+    }
+    [STClosingIDs removeObject:tabID];
+    STLog(@"close %@: neither Unpin nor Remove from Group available; Dia's own action runs", tabID);
+    return NO;
 }
 
 static BOOL STIsCloseTabKey(NSEvent *event) {
@@ -61,10 +81,8 @@ static BOOL STIsCloseTabKey(NSEvent *event) {
 }
 
 static void STContent_closeButtonClicked(NSView *self, SEL _cmd) {
-    STSettlePendingDrop();
     NSView *row = DPEnclosingTab(self);
-    NSString *tabID = STTabIDForRow(row);
-    if (STActive() && tabID && [STSharedRegistry() containsTabID:tabID] && STCloseShared(row)) return;
+    if (STActive() && row && STCloseShared(row)) return;
     DPCallOriginal(STContent_closeButtonClicked, self);
 }
 
@@ -75,10 +93,8 @@ void STInstallClose(void) {
     });
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (!STActive() || !STIsCloseTabKey(event) || !STIsNormalBrowserWindow(event.window)) return event;
-        STSettlePendingDrop();
         NSView *row = STSelectedRow(event.window);
-        NSString *tabID = STTabIDForRow(row);
-        if (!tabID || ![STSharedRegistry() containsTabID:tabID]) return event;
+        if (!row || STPinnedStateOfRow(row) != 1 || !STRowIsShared(row)) return event;
         if (event.isARepeat) return nil;
         return STCloseShared(row) ? nil : event;
     }];

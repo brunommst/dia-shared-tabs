@@ -4,7 +4,7 @@
 extern DPPatch DPSharedTabs;
 void STInstallNewTabs(void);
 void STInstallClose(void);
-void STInstallDivider(void);
+void STInstallLine(void);
 void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
 
@@ -66,7 +66,7 @@ static void STLogGroups(void) {
 static void STInstallSharedTabs(void) {
     STInstallNewTabs();
     STInstallClose();
-    STInstallDivider();
+    STInstallLine();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); STLogGroups(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
