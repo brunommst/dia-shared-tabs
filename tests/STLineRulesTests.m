@@ -69,3 +69,13 @@ ST_TEST(testFirstSharedIndex) {
     ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"s1", @"r1" ], real), 0);
     ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[], real), 0);
 }
+
+ST_TEST(testGroupStateInOutline) {
+    NSString *text = [@[ @"{\n", STEntry(@"group", G, @"tabs", 0, nil), STEntry(@"tab", A, @"tabs", 0, G),
+                         STEntry(@"tab", B, @"tabs", 1, nil), @"}" ] componentsJoinedByString:@""];
+    ST_ASSERT_EQ_NUM(STGroupStateInOutline(text, A), 1);
+    ST_ASSERT_EQ_NUM(STGroupStateInOutline(text, B), 0);
+    ST_ASSERT_EQ_NUM(STGroupStateInOutline(text, C), -1);
+    ST_ASSERT_EQ_NUM(STGroupStateInOutline(nil, A), -1);
+    ST_ASSERT_EQ_NUM(STGroupStateInOutline(text, G), -1);  // groups themselves are not tabs
+}

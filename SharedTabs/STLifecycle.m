@@ -6,6 +6,7 @@
 #import "STDia.h"
 #import "STLog.h"
 #import "STRules.h"
+#import "Patches/CommandBar/Tabs.h"
 
 NSArray<NSString *> *STSharedRootKeys(NSWindow *window);
 NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly);
@@ -24,6 +25,7 @@ static BOOL STUnsharing, STUnsharePending;
 static NSMenuItem *STUnshareItem;
 static NSMutableSet<NSString *> *STGroupsWithoutPin;  // normal groups whose menu had no group pin (logged once)
 static NSMutableSet<NSString *> *STGroupsPinning;     // group pins in flight
+static NSMutableSet<NSString *> *STGroupsLogged;      // normal groups already logged as off screen
 
 #pragma mark - Kept normal
 
@@ -78,6 +80,21 @@ static BOOL STIsGroupUnpin(NSString *title) {
     return [lower hasPrefix:@"unpin"] && STNotFavourite(lower);
 }
 
+// A group's menu: Dia may answer on the header or on a view around it (up to the list itself), so each is asked in
+// turn with a right-click at the header's centre.
+static NSMenu *STGroupMenu(NSView *header) {
+    NSPoint point = [header convertPoint:NSMakePoint(NSMidX(header.bounds), NSMidY(header.bounds)) toView:nil];
+    NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:point modifierFlags:0
+                                       timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:header.window.windowNumber
+                                         context:nil eventNumber:0 clickCount:1 pressure:1];
+    for (NSView *view = header; view; view = view.superview) {
+        NSMenu *menu = [view menuForEvent:click];
+        if (menu.numberOfItems) return menu;
+        if ([view isKindOfClass:NSCollectionView.class]) break;
+    }
+    return nil;
+}
+
 static BOOL STRun(NSMenuItem *item) {
     if (!item) return NO;
     [item.menu performActionForItemAtIndex:[item.menu indexOfItem:item]];
@@ -91,8 +108,12 @@ void STShareNormalGroups(NSWindow *window) {
     for (NSString *key in STNormalKeys(window, YES)) {
         if ([STGroupsWithoutPin containsObject:key] || [STGroupsPinning containsObject:key] || [STKeptSet() containsObject:key]) continue;
         NSView *header = STViewForKey(window, key, NO);
-        if (!header) continue;  // off screen: shared once it shows
-        __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(header);
+        if (!header) {  // off screen: shared once it shows
+            if (![STGroupsLogged containsObject:key]) STLog(@"group %@ in %@: header not on screen yet", key, window.title);
+            [STGroupsLogged addObject:key];
+            continue;
+        }
+        __attribute__((objc_precise_lifetime)) NSMenu *menu = STGroupMenu(header);
         NSMenuItem *pin = STTopItem(menu, ^BOOL(NSString *title) { return STIsGroupPin(title); });
         if (!pin) {
             [STGroupsWithoutPin addObject:key];
@@ -147,8 +168,9 @@ static void STUnshareNext(NSArray<NSString *> *keys, NSUInteger index, NSUIntege
     if (view) {
         DPWithoutAnimation(^{
             if (group) {
-                __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(view);
+                __attribute__((objc_precise_lifetime)) NSMenu *menu = STGroupMenu(view);
                 unpinned = STRun(STTopItem(menu, ^BOOL(NSString *title) { return STIsGroupUnpin(title); }));
+                if (!unpinned) STLog(@"unshare %@: no group unpin in its menu: %@", key, STTitles(menu));
             } else {
                 unpinned = STRunMenuItem(view, STUnpinTitle);
             }
@@ -219,8 +241,9 @@ static void STCloseNext(NSArray<NSString *> *tabIDs, NSUInteger index, NSUIntege
         if ((row = STRowForTabID(window, tabID))) break;
     BOOL done = row && STCloseShared(row);  // refuses anything that is not a shared tab below the line
     STLog(@"cleanup %@: %@", tabID, done ? @"closing" : row ? @"not closable now" : @"not on screen; next time");
+    if (!done) return STCloseNext(tabIDs, index + 1, closed);  // only a close needs time to finish
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 6 / 10), dispatch_get_main_queue(), ^{
-        STCloseNext(tabIDs, index + 1, closed + (done ? 1 : 0));
+        STCloseNext(tabIDs, index + 1, closed + 1);
     });
 }
 
@@ -232,6 +255,35 @@ static NSTimeInterval STDiaThreshold(NSString **raw) {
     return STCleanupThreshold([dia boolForKey:@"autoCleanInactiveTabsEnabled"], name);
 }
 
+// Drops registry entries for tabs that no longer exist (closed by Dia itself, or before Shared Tabs tracked closes).
+// Dia's scripting tabs list every tab of a window. They are trusted only when every registered row on screen is among
+// them, which also proves they use the same IDs as sidebar rows.
+static void STPruneRegistry(void) {
+    STRegistry *registry = STSharedRegistry();
+    NSMutableSet<NSString *> *existing = [NSMutableSet set];
+    for (NSWindow *window in STBrowserWindows())
+        for (id tab in DPScriptTabs(DPScriptWindow(window)) ?: @[]) {
+            NSString *tabID = DPTabID(tab).uppercaseString;
+            if (tabID) [existing addObject:tabID];
+        }
+    NSUInteger proof = 0;
+    for (NSWindow *window in STBrowserWindows())
+        for (NSView *row in STRowsIn(window)) {
+            NSString *tabID = STTabIDForRow(row);
+            if (!tabID || ![registry containsTabID:tabID]) continue;
+            if (![existing containsObject:tabID.uppercaseString]) return STLog(@"prune: skipped; scripting tabs miss %@, which is on screen", tabID);
+            proof++;
+        }
+    if (!proof) return;
+    NSUInteger dropped = 0;
+    for (NSString *tabID in registry.allTabIDs)
+        if (![existing containsObject:tabID.uppercaseString]) {
+            [registry removeTabID:tabID];
+            dropped++;
+        }
+    if (dropped) STLog(@"prune: dropped %lu entries for tabs that no longer exist", (unsigned long)dropped);
+}
+
 static void STRunCleanupIfDue(void) {
     if (!STActive() || STUnsharing) return;
     NSDate *now = [NSDate date];
@@ -240,10 +292,14 @@ static void STRunCleanupIfDue(void) {
     NSTimeInterval threshold = STDiaThreshold(&raw);
     if (threshold < 0) return;
     [DPSettingsDefaults() setObject:now forKey:STLastCleanupKey];
+    STPruneRegistry();
     NSMutableArray<NSString *> *due = [[STSharedRegistry() tabIDsInactiveSince:[now dateByAddingTimeInterval:-threshold]] mutableCopy];
     for (NSWindow *window in STBrowserWindows()) {  // never the tab someone is looking at
         NSString *selected = STTabIDForRow(STSelectedRow(window));
-        if (selected) [due removeObject:selected];
+        if (selected && [due containsObject:selected]) {
+            [due removeObject:selected];
+            STLog(@"cleanup: %@ is unused but showing in %@; left open", selected, window.title);
+        }
     }
     STLog(@"cleanup: threshold %@ (%.0f s), %lu shared tabs unused that long", raw, threshold, (unsigned long)due.count);
     STCloseNext(due, 0, 0);
@@ -254,6 +310,7 @@ static void STRunCleanupIfDue(void) {
 void STInstallLifecycle(void) {
     STGroupsWithoutPin = [NSMutableSet set];
     STGroupsPinning = [NSMutableSet set];
+    STGroupsLogged = [NSMutableSet set];
     DPOnLaunch(^{
         STUnshareItem = DPAddMenuItem(@"Window", @"Unshare All Tabs", ^{
             if (STActive()) STUnshareAll(YES, nil);

@@ -59,3 +59,16 @@ NSUInteger STFirstSharedIndex(NSArray<NSString *> *roots, NSSet<NSString *> *rea
         if (![real containsObject:roots[i]]) return i;
     return roots.count;
 }
+
+NSInteger STGroupStateInOutline(NSString *text, NSString *uuid) {
+    if (!text.length || !uuid.length) return -1;
+    NSRange entry = [text rangeOfString:[NSString stringWithFormat:@"ID.tab(%@)\" = \"", uuid]];
+    if (entry.location == NSNotFound) return -1;
+    NSUInteger from = NSMaxRange(entry);
+    NSRange end = [text rangeOfString:@"\";" options:0 range:NSMakeRange(from, text.length - from)];
+    if (end.location == NSNotFound) return -1;
+    NSString *value = [text substringWithRange:NSMakeRange(from, end.location - from)];
+    NSRange ancestry = [value rangeOfString:@"groupAncestry: ["];
+    if (ancestry.location == NSNotFound || NSMaxRange(ancestry) >= value.length) return -1;
+    return [value characterAtIndex:NSMaxRange(ancestry)] == ']' ? 0 : 1;
+}

@@ -19,4 +19,7 @@ STSide STSideByNeighbours(NSArray<NSString *> *roots, NSString *moved, NSSet<NSS
 // Index of the first root that is not real (roots.count when all are real). The line sits above it.
 NSUInteger STFirstSharedIndex(NSArray<NSString *> *roots, NSSet<NSString *> *real);
 
+// Whether a tab (by its list UUID) sits inside a group, in any section: 1 inside, 0 loose, -1 not found.
+NSInteger STGroupStateInOutline(NSString *_Nullable text, NSString *uuid);
+
 NS_ASSUME_NONNULL_END

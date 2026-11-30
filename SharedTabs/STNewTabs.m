@@ -13,6 +13,7 @@ void STShareRow(NSView *row, NSWindow *window, int tries);
 BOOL STIsClosing(NSString *tabID);
 void STScheduleDividerUpdate(void);
 int STRowSharedState(NSView *row);
+int STRowGroupState(NSView *row);
 BOOL STKeptNormal(NSView *row);
 BOOL STLifecycleBusy(void);
 void STShareNormalGroups(NSWindow *window);
@@ -85,7 +86,8 @@ static void STSweep(void) {
                 continue;
             }
             if (registered || state != 0) continue;  // shared, favourite, or no page yet
-            if (STRowInGroup(row)) continue;         // its group is shared whole, below
+            int grouped = STRowGroupState(row);      // Dia's outline; the cell check only when that is unknown
+            if (grouped == 1 || (grouped < 0 && STRowInGroup(row))) continue;  // its group is shared whole, below
             if (STKeptNormal(row)) continue;         // unshared by "Unshare All Tabs"
             STShareRow(row, window, 20);
         }

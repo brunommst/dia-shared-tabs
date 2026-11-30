@@ -402,6 +402,8 @@ int STRowSharedState(NSView *row) {
 
 #pragma mark - Dia's item list without the plan (works with Shared Tabs switched off)
 
+NSString *STKeyOfView(NSView *view);
+
 static NSCollectionView *STListIn(NSWindow *window) {
     NSCollectionView *hidden = nil;
     for (NSView *view in DPFindViews(DPDiaTabListCollection)) {
@@ -471,6 +473,16 @@ NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
         }
     }
     return nil;
+}
+
+// 1 when a visible row sits inside a tab group (normal or pinned), 0 when loose, -1 unknown. Read outside layout.
+int STRowGroupState(NSView *row) {
+    NSString *key = STKeyOfView(row);
+    NSCollectionView *list = [key hasPrefix:@"tab:"] ? STListOf(row) : nil;
+    NSView *tabList = list ? STTabListViewOf(list) : nil;
+    id outline = tabList ? DPSwiftValue(tabList, @"appliedOutlineModel") : nil;
+    NSString *text = outline ? [DPSwiftValue(outline, @"indexPaths") description] : nil;
+    return (int)STGroupStateInOutline(text, [key substringFromIndex:4]);
 }
 
 // The list key of the item that holds a visible row or header.
