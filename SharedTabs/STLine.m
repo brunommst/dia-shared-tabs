@@ -392,6 +392,100 @@ BOOL STRowIsShared(NSView *row) {
     return root && [plan.sharedRoots containsObject:root];
 }
 
+// 1 below the line, 0 above it, -1 unknown (no plan yet, row not in the pinned list, or a root the plan has not seen).
+int STRowSharedState(NSView *row) {
+    STPlan *plan = nil;
+    NSString *root = STRootOfRow(row, &plan);
+    if (!root || ![plan.roots containsObject:root]) return -1;
+    return [plan.sharedRoots containsObject:root] ? 1 : 0;
+}
+
+#pragma mark - Dia's item list without the plan (works with Shared Tabs switched off)
+
+static NSCollectionView *STListIn(NSWindow *window) {
+    NSCollectionView *hidden = nil;
+    for (NSView *view in DPFindViews(DPDiaTabListCollection)) {
+        if (view.window != window) continue;
+        if (!view.isHiddenOrHasHiddenAncestor) return (NSCollectionView *)view;
+        hidden = hidden ?: (NSCollectionView *)view;  // a collapsed sidebar still answers
+    }
+    return hidden;
+}
+
+static NSInteger STNormalSection(NSCollectionView *list, id impl) {
+    NSArray *sections = ((NSArray * (*)(id, SEL)) objc_msgSend)(impl, @selector(sectionIdentifiers));
+    for (NSUInteger s = 0; s < sections.count && (NSInteger)s < list.numberOfSections; s++) {
+        NSString *name = [sections[s] description];
+        if ([name containsString:@"tabSection("] && ![name containsString:@"SectionID.pinned"] && ![name containsString:@"SectionID.favorites"])
+            return (NSInteger)s;
+    }
+    return NSNotFound;
+}
+
+// Shared roots in this window's list, top to bottom: from the first root that is not real, only roots the line has seen.
+// Empty until the first run is seeded, so a fresh install never mistakes real pinned items for shared ones.
+NSArray<NSString *> *STSharedRootKeys(NSWindow *window) {
+    NSCollectionView *list = STListIn(window);
+    NSArray<NSString *> *roots = nil;
+    if (!list || !STOutlineRoots(list, &roots) || ![DPSettingsDefaults() boolForKey:@"sharedTabs.seeded"]) return @[];
+    STLoadSets();
+    NSMutableArray *shared = [NSMutableArray array];
+    for (NSUInteger i = STFirstSharedIndex(roots, STReal); i < roots.count; i++)
+        if ([STKnown containsObject:roots[i]]) [shared addObject:roots[i]];
+    return shared;
+}
+
+// Keys ("tab:UUID", "group:UUID") of the items in the normal tabs section; groupsOnly keeps only group headers.
+NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly) {
+    NSCollectionView *list = STListIn(window);
+    id impl = list ? STImpl(list) : nil;
+    NSInteger section = impl ? STNormalSection(list, impl) : NSNotFound;
+    if (section == NSNotFound) return @[];
+    NSMutableArray *keys = [NSMutableArray array];
+    for (NSInteger i = 0, count = [list numberOfItemsInSection:section]; i < count; i++) {
+        NSString *key = STItemKey(impl, [NSIndexPath indexPathForItem:i inSection:section]);
+        if (key && (!groupsOnly || [key hasPrefix:@"group:"])) [keys addObject:key];
+    }
+    return keys;
+}
+
+// The sidebar row (tab key) or group header (group key) for a key. With scroll, an off-screen item is scrolled into view.
+NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
+    NSCollectionView *list = STListIn(window);
+    id impl = list ? STImpl(list) : nil;
+    if (!impl || !key) return nil;
+    for (NSInteger s = 0; s < list.numberOfSections; s++) {
+        for (NSInteger i = 0, count = [list numberOfItemsInSection:s]; i < count; i++) {
+            NSIndexPath *path = [NSIndexPath indexPathForItem:i inSection:s];
+            if (![STItemKey(impl, path) isEqualToString:key]) continue;
+            NSCollectionViewItem *item = [list itemAtIndexPath:path];
+            if (!item && scroll) {
+                [list scrollToItemsAtIndexPaths:[NSSet setWithObject:path] scrollPosition:NSCollectionViewScrollPositionCenteredVertically];
+                [list layoutSubtreeIfNeeded];
+                item = [list itemAtIndexPath:path];
+            }
+            if (!item) return nil;
+            const char *cls = [key hasPrefix:@"group:"] ? DPDiaTabGroupHeader : DPDiaTabView;
+            if (DPIsKind(item.view, cls)) return item.view;
+            return DPFindView(item.view, ^BOOL(NSView *view) { return DPIsKind(view, cls); });
+        }
+    }
+    return nil;
+}
+
+// The list key of the item that holds a visible row or header.
+NSString *STKeyOfView(NSView *view) {
+    NSCollectionView *list = STListOf(view);
+    id impl = list ? STImpl(list) : nil;
+    if (!impl) return nil;
+    for (NSCollectionViewItem *item in list.visibleItems) {
+        if (![view isDescendantOf:item.view]) continue;
+        NSIndexPath *path = [list indexPathForItem:item];
+        return path ? STItemKey(impl, path) : nil;
+    }
+    return nil;
+}
+
 void STScheduleDividerUpdate(void) {
     static BOOL pending;
     if (pending) return;

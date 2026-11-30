@@ -7,6 +7,8 @@ void STInstallClose(void);
 void STInstallLine(void);
 void STInstallQuirks(void);
 void STInstallOverlay(void);
+void STInstallLifecycle(void);
+void STLifecycleSwitched(BOOL on);
 void STRefreshOverlays(void);
 void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
@@ -61,6 +63,7 @@ static void STInstallSharedTabs(void) {
     STInstallLine();
     STInstallQuirks();
     STInstallOverlay();
+    STInstallLifecycle();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); STLogGroups(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
@@ -86,8 +89,9 @@ static NSString *STVerifySharedTabs(DPPatch *patch) {
     return @"Pin as Tab not found";
 }
 
-// Switching on shares what is already open (spec 5.7); switching off is Task 9.
+// Switching on shares what is already open; switching off unshares every shared tab (spec 5.7).
 static void STApplySharedTabs(DPPatch *patch) {
+    STLifecycleSwitched(patch->on);
     if (patch->on) STScheduleSweep();
     STScheduleDividerUpdate();
     STRefreshOverlays();

@@ -6,12 +6,16 @@
 
 static BOOL STSweepPending;
 static NSMutableSet<NSString *> *STPinning;  // tab IDs with a pin in flight
-static NSMutableSet<NSString *> *STLogged;   // tab IDs already logged as skipped, so the log stays short
+static NSMutableSet<NSString *> *STLogged;   // tab IDs already logged as having no Pin as Tab, so the log stays short
 static int STPinFailures;                    // web-page rows in a row whose menu had no usable Pin as Tab
 
 void STShareRow(NSView *row, NSWindow *window, int tries);
 BOOL STIsClosing(NSString *tabID);
 void STScheduleDividerUpdate(void);
+int STRowSharedState(NSView *row);
+BOOL STKeptNormal(NSView *row);
+BOOL STLifecycleBusy(void);
+void STShareNormalGroups(NSWindow *window);
 
 static void STFinishShare(NSString *tabID, int tries) {
     NSView *row = nil;
@@ -53,27 +57,39 @@ void STShareRow(NSView *row, NSWindow *window, int tries) {
 
 static void STSweep(void) {
     STSweepPending = NO;
-    if (!STActive()) return;
+    if (!STActive() || STLifecycleBusy()) return;
     STRegistry *registry = STSharedRegistry();
     for (NSWindow *window in STBrowserWindows()) {
         for (NSView *row in STRowsIn(window)) {
             NSString *tabID = STTabIDForRow(row);
             if (!tabID || [STPinning containsObject:tabID] || STIsClosing(tabID)) continue;
             int state = STPinnedStateOfRow(row);
-            if (state == 0 && [registry containsTabID:tabID]) {
+            BOOL registered = [registry containsTabID:tabID];
+            if (state == 0 && registered) {
                 // Unpinned behind our back (moved into a group, dragged out, or Dia's Unpin): it is a normal tab again.
                 [registry removeTabID:tabID];
+                registered = NO;
                 STLog(@"%@ is a normal tab again; registry updated", tabID);
             }
-            if ([registry containsTabID:tabID] || state != 0) continue;  // shared, pinned, favourite, or no page yet
-            if (STRowInGroup(row)) {
-                // Pinning one tab would pull it out of its group; groups are handled whole in Task 9.
-                if (![STLogged containsObject:tabID]) STLog(@"skip %@: in a tab group", tabID);
-                [STLogged addObject:tabID];
+            if (state == 1) {
+                // The registry follows the line: a tab dragged below it (or inside a shared folder) is shared,
+                // one dragged above it is a real pinned tab that cleanup must never close.
+                int shared = STRowSharedState(row);
+                if (shared == 1 && !registered) {
+                    [registry addTabID:tabID at:[NSDate date]];
+                    STLog(@"%@ is below the line: shared", tabID);
+                } else if (shared == 0 && registered) {
+                    [registry removeTabID:tabID];
+                    STLog(@"%@ is above the line: a real pinned tab", tabID);
+                }
                 continue;
             }
+            if (registered || state != 0) continue;  // shared, favourite, or no page yet
+            if (STRowInGroup(row)) continue;         // its group is shared whole, below
+            if (STKeptNormal(row)) continue;         // unshared by "Unshare All Tabs"
             STShareRow(row, window, 20);
         }
+        STShareNormalGroups(window);
         NSView *selected = STSelectedRow(window);
         NSString *selectedID = STTabIDForRow(selected);
         NSString *windowID = STWindowID(window);
