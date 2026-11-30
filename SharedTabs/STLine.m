@@ -452,25 +452,53 @@ NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly) {
 }
 
 // The sidebar row (tab key) or group header (group key) for a key. With scroll, an off-screen item is scrolled into view.
+static NSString *STClassTree(NSView *view, int depth) {
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:NSStringFromClass(view.class)];
+    if (depth > 0)
+        for (NSView *sub in view.subviews) [parts addObject:STClassTree(sub, depth - 1)];
+    return parts.count == 1 ? parts[0] : [NSString stringWithFormat:@"%@[%@]", parts[0], [[parts subarrayWithRange:NSMakeRange(1, parts.count - 1)] componentsJoinedByString:@" "]];
+}
+
+static NSMutableSet<NSString *> *STLookupLogged;  // keys whose failed lookup was logged
+
+// The sidebar row (tab key) or group header (group key) for a key. With scroll, an off-screen item is scrolled into view.
 NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     NSCollectionView *list = STListIn(window);
     id impl = list ? STImpl(list) : nil;
     if (!impl || !key) return nil;
-    for (NSInteger s = 0; s < list.numberOfSections; s++) {
+    const char *cls = [key hasPrefix:@"group:"] ? DPDiaTabGroupHeader : DPDiaTabView;
+    NSIndexPath *found = nil;
+    NSCollectionViewItem *item = nil;
+    for (NSInteger s = 0; s < list.numberOfSections && !found; s++) {
         for (NSInteger i = 0, count = [list numberOfItemsInSection:s]; i < count; i++) {
             NSIndexPath *path = [NSIndexPath indexPathForItem:i inSection:s];
             if (![STItemKey(impl, path) isEqualToString:key]) continue;
-            NSCollectionViewItem *item = [list itemAtIndexPath:path];
+            found = path;
+            item = [list itemAtIndexPath:path];
             if (!item && scroll) {
                 [list scrollToItemsAtIndexPaths:[NSSet setWithObject:path] scrollPosition:NSCollectionViewScrollPositionCenteredVertically];
                 [list layoutSubtreeIfNeeded];
                 item = [list itemAtIndexPath:path];
             }
-            if (!item) return nil;
-            const char *cls = [key hasPrefix:@"group:"] ? DPDiaTabGroupHeader : DPDiaTabView;
-            if (DPIsKind(item.view, cls)) return item.view;
-            return DPFindView(item.view, ^BOOL(NSView *view) { return DPIsKind(view, cls); });
+            break;
         }
+    }
+    if (!found) return nil;
+    NSView *view = !item ? nil : DPIsKind(item.view, cls) ? item.view : DPFindView(item.view, ^BOOL(NSView *v) { return DPIsKind(v, cls); });
+    if (view) return view;
+    // Fallback: any matching view on screen in this list whose item carries the key.
+    NSMutableArray *seen = [NSMutableArray array];
+    for (NSView *candidate in DPFindViews(cls)) {
+        if (candidate.window != window || STListOf(candidate) != list) continue;
+        NSString *candidateKey = STKeyOfView(candidate);
+        if ([candidateKey isEqualToString:key]) return candidate;
+        [seen addObject:candidateKey ?: @"(no item)"];
+    }
+    if (![STLookupLogged containsObject:key]) {
+        if (!STLookupLogged) STLookupLogged = [NSMutableSet set];
+        [STLookupLogged addObject:key];
+        STLog(@"lookup %@ failed: path %@, item %@, item view %@; %s views here: %@", key, found, item ? @"yes" : @"no",
+              item ? STClassTree(item.view, 3) : @"-", cls, seen);
     }
     return nil;
 }

@@ -6,7 +6,6 @@
 #import "STDia.h"
 #import "STLog.h"
 #import "STRules.h"
-#import "Patches/CommandBar/Tabs.h"
 
 NSArray<NSString *> *STSharedRootKeys(NSWindow *window);
 NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly);
@@ -240,7 +239,14 @@ static void STCloseNext(NSArray<NSString *> *tabIDs, NSUInteger index, NSUIntege
     for (NSWindow *window in STBrowserWindows())
         if ((row = STRowForTabID(window, tabID))) break;
     BOOL done = row && STCloseShared(row);  // refuses anything that is not a shared tab below the line
-    STLog(@"cleanup %@: %@", tabID, done ? @"closing" : row ? @"not closable now" : @"not on screen; next time");
+    if (!row) {
+        // Closed long ago, or scrolled out of sight. Either way it is forgotten: a tab that still exists is noted again
+        // (with a fresh date) as soon as its row shows, so nothing open is lost and old entries do not pile up.
+        [STSharedRegistry() removeTabID:tabID];
+        STLog(@"cleanup %@: not on screen; forgotten", tabID);
+    } else {
+        STLog(@"cleanup %@: %@", tabID, done ? @"closing" : @"not closable now");
+    }
     if (!done) return STCloseNext(tabIDs, index + 1, closed);  // only a close needs time to finish
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 6 / 10), dispatch_get_main_queue(), ^{
         STCloseNext(tabIDs, index + 1, closed + 1);
@@ -255,35 +261,6 @@ static NSTimeInterval STDiaThreshold(NSString **raw) {
     return STCleanupThreshold([dia boolForKey:@"autoCleanInactiveTabsEnabled"], name);
 }
 
-// Drops registry entries for tabs that no longer exist (closed by Dia itself, or before Shared Tabs tracked closes).
-// Dia's scripting tabs list every tab of a window. They are trusted only when every registered row on screen is among
-// them, which also proves they use the same IDs as sidebar rows.
-static void STPruneRegistry(void) {
-    STRegistry *registry = STSharedRegistry();
-    NSMutableSet<NSString *> *existing = [NSMutableSet set];
-    for (NSWindow *window in STBrowserWindows())
-        for (id tab in DPScriptTabs(DPScriptWindow(window)) ?: @[]) {
-            NSString *tabID = DPTabID(tab).uppercaseString;
-            if (tabID) [existing addObject:tabID];
-        }
-    NSUInteger proof = 0;
-    for (NSWindow *window in STBrowserWindows())
-        for (NSView *row in STRowsIn(window)) {
-            NSString *tabID = STTabIDForRow(row);
-            if (!tabID || ![registry containsTabID:tabID]) continue;
-            if (![existing containsObject:tabID.uppercaseString]) return STLog(@"prune: skipped; scripting tabs miss %@, which is on screen", tabID);
-            proof++;
-        }
-    if (!proof) return;
-    NSUInteger dropped = 0;
-    for (NSString *tabID in registry.allTabIDs)
-        if (![existing containsObject:tabID.uppercaseString]) {
-            [registry removeTabID:tabID];
-            dropped++;
-        }
-    if (dropped) STLog(@"prune: dropped %lu entries for tabs that no longer exist", (unsigned long)dropped);
-}
-
 static void STRunCleanupIfDue(void) {
     if (!STActive() || STUnsharing) return;
     NSDate *now = [NSDate date];
@@ -292,7 +269,6 @@ static void STRunCleanupIfDue(void) {
     NSTimeInterval threshold = STDiaThreshold(&raw);
     if (threshold < 0) return;
     [DPSettingsDefaults() setObject:now forKey:STLastCleanupKey];
-    STPruneRegistry();
     NSMutableArray<NSString *> *due = [[STSharedRegistry() tabIDsInactiveSince:[now dateByAddingTimeInterval:-threshold]] mutableCopy];
     for (NSWindow *window in STBrowserWindows()) {  // never the tab someone is looking at
         NSString *selected = STTabIDForRow(STSelectedRow(window));
