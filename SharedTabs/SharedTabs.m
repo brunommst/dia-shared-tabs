@@ -6,6 +6,8 @@ void STInstallNewTabs(void);
 void STInstallClose(void);
 void STInstallLine(void);
 void STInstallQuirks(void);
+void STInstallOverlay(void);
+void STRefreshOverlays(void);
 void STInstallDebug(void);
 void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
@@ -70,6 +72,7 @@ static void STInstallSharedTabs(void) {
     STInstallClose();
     STInstallLine();
     STInstallQuirks();
+    STInstallOverlay();
     STInstallDebug();
     DPOnLaunch(^{
         DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); STLogGroups(); });
@@ -100,6 +103,7 @@ static NSString *STVerifySharedTabs(DPPatch *patch) {
 static void STApplySharedTabs(DPPatch *patch) {
     if (patch->on) STScheduleSweep();
     STScheduleDividerUpdate();
+    STRefreshOverlays();
 }
 
 DP_PATCH(DPSharedTabs) {
