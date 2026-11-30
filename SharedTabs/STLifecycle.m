@@ -297,16 +297,5 @@ void STInstallLifecycle(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
                                                     usingBlock:^(NSNotification *note) { STRunCleanupIfDue(); }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ STRunCleanupIfDue(); });
-        if ([DPSettingsDefaults() boolForKey:@"sharedTabsDebug"])
-            DPAddMenuItem(@"Window", @"Shared Tabs: Make Selected Tab Unused", ^{
-                NSWindow *window = STFrontWindow();
-                NSString *tabID = STTabIDForRow(STSelectedRow(window));
-                NSTimeInterval threshold = STDiaThreshold(NULL);
-                if (threshold < 0) return STLog(@"age: Clean Tabs is off in Dia, so nothing would be cleaned");
-                if (!tabID || ![STSharedRegistry() containsTabID:tabID]) return STLog(@"age: the selected tab is not a shared tab");
-                [STSharedRegistry() noteSelected:tabID window:STWindowID(window) ?: @"" at:[NSDate dateWithTimeIntervalSinceNow:-threshold - 3600]];
-                [DPSettingsDefaults() removeObjectForKey:STLastCleanupKey];
-                STLog(@"age: %@ last selected an hour past the Clean Tabs limit; cleanup runs at the next window switch", tabID);
-            });
     });
 }

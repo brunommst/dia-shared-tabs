@@ -13,50 +13,6 @@ void STRefreshOverlays(void);
 void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
 
-static NSString *STItemInfo(NSMenu *menu, NSString *title) {
-    for (NSMenuItem *item in menu.itemArray) {
-        if ([item.title isEqualToString:title])
-            return [NSString stringWithFormat:@"%@(hidden=%d enabled=%d target=%@)", title, item.hidden, item.enabled, NSStringFromClass([item.target class])];
-        NSString *inner = item.submenu ? STItemInfo(item.submenu, title) : nil;
-        if (inner) return inner;
-    }
-    return [title stringByAppendingString:@"(absent)"];
-}
-
-static NSString *STAllTitles(NSMenu *menu) {
-    NSMutableArray *titles = [NSMutableArray array];
-    for (NSMenuItem *item in menu.itemArray) {
-        if (item.isSeparatorItem || item.hidden) continue;
-        [titles addObject:item.submenu ? [NSString stringWithFormat:@"%@ [%@]", item.title, STAllTitles(item.submenu)] : item.title];
-    }
-    return [titles componentsJoinedByString:@" | "];
-}
-
-// Temporary (removed in Task 10): logs what Shared Tabs sees in the front window.
-static void STLogRows(void) {
-    NSWindow *front = NSApp.mainWindow;
-    STLog(@"---- rows in %@ normal=%d id=%@ browserWindows=%lu", front.title, STIsNormalBrowserWindow(front), STWindowID(front),
-          (unsigned long)STBrowserWindows().count);
-    for (NSView *row in STRowsIn(front)) {
-        __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
-        id state = DPTabState(row);
-        STLog(@"row kind=%ld id=%@ selected=%d registered=%d uuids=%@ %@ %@", (long)STKindOfRow(row), STTabIDForRow(row),
-              DPStateSelected(state), [STSharedRegistry() containsTabID:STTabIDForRow(row) ?: @""],
-              [DPUUIDsIn([state description]) componentsJoinedByString:@","], STItemInfo(menu, STPinTitle), STItemInfo(menu, STUnpinTitle));
-        STLog(@"    pinnedState=%d inGroup=%d menu: %@", STPinnedStateOfRow(row), STRowInGroup(row), STAllTitles(menu));
-    }
-}
-
-// Temporary: group headers' menus, to learn Dia's wording for pinning a whole group.
-static void STLogGroups(void) {
-    NSWindow *front = NSApp.mainWindow;
-    for (NSView *header in DPFindViews(DPDiaTabGroupHeader)) {
-        if (header.window != front || header.hiddenOrHasHiddenAncestor) continue;
-        __attribute__((objc_precise_lifetime)) NSMenu *menu = DPTabContextMenu(header);
-        STLog(@"group header %@ menu: %@", NSStringFromClass(header.class), STAllTitles(menu));
-    }
-}
-
 static void STInstallSharedTabs(void) {
     STInstallNewTabs();
     STInstallClose();
@@ -65,7 +21,6 @@ static void STInstallSharedTabs(void) {
     STInstallOverlay();
     STInstallLifecycle();
     DPOnLaunch(^{
-        DPAddMenuItem(@"Window", @"Shared Tabs: Log Rows", ^{ STLogRows(); STLogGroups(); });
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
     });
 }
