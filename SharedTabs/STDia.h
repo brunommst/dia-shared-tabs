@@ -26,8 +26,6 @@ NSString *_Nullable STTabIDForRow(NSView *row);
 NSView *_Nullable STRowForTabID(NSWindow *window, NSString *tabID);
 // Cheap, no menu: 1 = pinned or favourite container, 0 = normal, -1 = unknown (no web page yet, e.g. New Tab page).
 int STPinnedStateOfRow(NSView *row);
-BOOL STRowInGroup(NSView *row);  // inside a tab group cell
-NSView *STItemViewOf(NSView *row);  // the tab list item holding the row (a group cell for grouped rows)
 NSMenuItem *_Nullable STShownItem(NSMenu *menu, NSString *title);  // searches submenus; nil if hidden, disabled or without a target
 BOOL STRunMenuItem(NSView *row, NSString *title);
 NSMenu *_Nullable STInternalMenu(NSView *row);  // a row's full menu for Shared Tabs' own use (nothing hidden)

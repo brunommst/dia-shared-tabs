@@ -54,10 +54,10 @@ STSide STSideByNeighbours(NSArray<NSString *> *roots, NSString *moved, NSSet<NSS
     return STSideAtLine;
 }
 
-NSUInteger STFirstSharedIndex(NSArray<NSString *> *roots, NSSet<NSString *> *real) {
-    for (NSUInteger i = 0; i < roots.count; i++)
-        if (![real containsObject:roots[i]]) return i;
-    return roots.count;
+NSUInteger STSharedStartIndex(NSArray<NSString *> *roots, NSSet<NSString *> *real) {
+    for (NSUInteger i = roots.count; i > 0; i--)
+        if ([real containsObject:roots[i - 1]]) return i;
+    return 0;
 }
 
 NSInteger STGroupStateInOutline(NSString *text, NSString *uuid) {

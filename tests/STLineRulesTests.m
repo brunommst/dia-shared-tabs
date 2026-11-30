@@ -62,12 +62,15 @@ ST_TEST(testSideByNeighbours) {
     ST_ASSERT_EQ_NUM(STSideByNeighbours(@[ @"r1", @"x", @"s1" ], @"x", [NSSet setWithArray:@[ @"r1", @"x" ]]), STSideAtLine);
 }
 
-ST_TEST(testFirstSharedIndex) {
+// The line sits right below the last real root: anything above it counts as real, whatever its mark says.
+ST_TEST(testSharedStartIndex) {
     NSSet *real = [NSSet setWithArray:@[ @"r1", @"r2" ]];
-    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"r1", @"r2", @"s1", @"s2" ], real), 2);
-    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"r1", @"r2" ], real), 2);
-    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[ @"s1", @"r1" ], real), 0);
-    ST_ASSERT_EQ_NUM(STFirstSharedIndex(@[], real), 0);
+    ST_ASSERT_EQ_NUM(STSharedStartIndex(@[ @"r1", @"r2", @"s1", @"s2" ], real), 2);
+    ST_ASSERT_EQ_NUM(STSharedStartIndex(@[ @"r1", @"r2" ], real), 2);
+    ST_ASSERT_EQ_NUM(STSharedStartIndex(@[ @"r1", @"x", @"r2", @"s1" ], real), 3);
+    ST_ASSERT_EQ_NUM(STSharedStartIndex(@[ @"s1", @"r1" ], real), 2);
+    ST_ASSERT_EQ_NUM(STSharedStartIndex(@[ @"s1", @"s2" ], real), 0);
+    ST_ASSERT_EQ_NUM(STSharedStartIndex(@[], real), 0);
 }
 
 ST_TEST(testGroupStateInOutline) {

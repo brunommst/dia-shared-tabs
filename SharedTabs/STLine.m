@@ -34,12 +34,6 @@ static NSMutableSet<NSString *> *STReal, *STKnown;
 static NSUInteger STGeneration;  // bumped whenever the real set changes, so cached plans are rebuilt
 static NSMutableSet<NSString *> *STOwnPins;  // list keys of tabs Shared Tabs pinned this launch: never real by default
 
-void STNoteOwnPin(NSString *key) {
-    if (!key) return;
-    if (!STOwnPins) STOwnPins = [NSMutableSet set];
-    [STOwnPins addObject:key];
-}
-
 static void STLoadSets(void) {
     if (STReal) return;
     STReal = [NSMutableSet setWithArray:[DPSettingsDefaults() arrayForKey:STRealKey] ?: @[]];
@@ -51,6 +45,18 @@ static void STSaveSets(void) {
     [DPSettingsDefaults() setObject:STReal.allObjects forKey:STRealKey];
     [DPSettingsDefaults() setObject:STKnown.allObjects forKey:STKnownKey];
 }
+
+void STNoteOwnPin(NSString *key) {
+    if (!key) return;
+    if (!STOwnPins) STOwnPins = [NSMutableSet set];
+    [STOwnPins addObject:key];
+    STLoadSets();
+    if ([STReal containsObject:key]) {  // a tab keeps its key when unpinned: an old "real" mark must not come back with it
+        [STReal removeObject:key];
+        STSaveSets();
+    }
+}
+
 
 #pragma mark - Dia's item list
 
@@ -202,28 +208,40 @@ static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list
     // tabs, a folder ungrouped) is placed the same way; a brand-new pin lands at the bottom, below shared items.
     // Decided once, in the window being used.
     NSArray *previous = DPGet(layout, &STOrderKey);
-    if (previous && list.window.isKeyWindow && ![previous isEqualToArray:roots]) {
+    BOOL inUse = list.window.isKeyWindow;
+    BOOL changed = NO;
+    if (previous && inUse && ![previous isEqualToArray:roots]) {
         NSString *moved = STMovedRoot(previous, roots, STPressedRoot);
         if (moved) STDecideMove(moved, roots, list, STLineMidY(list));
         else
             for (NSString *root in roots)
                 if (![previous containsObject:root] && ![STOwnPins containsObject:root]) STDecideMove(root, roots, list, STLineMidY(list));
+        // Roots gone from this list (unpinned, closed, moved into a folder) are forgotten, so the same tab pinned again
+        // later starts fresh. Only when the lists overlap: a list showing other items altogether is not a removal.
+        NSMutableSet *gone = [NSMutableSet setWithArray:previous];
+        [gone minusSet:[NSSet setWithArray:roots]];
+        if (gone.count && gone.count < previous.count && ([STReal intersectsSet:gone] || [STKnown intersectsSet:gone])) {
+            [STReal minusSet:gone];
+            [STKnown minusSet:gone];
+            changed = YES;
+        }
     }
     DPSet(layout, &STOrderKey, roots);
-    BOOL newKnown = NO;
     for (NSString *root in roots)
-        if (![STKnown containsObject:root]) { [STKnown addObject:root]; newKnown = YES; }
+        if (![STKnown containsObject:root]) { [STKnown addObject:root]; changed = YES; }
     // Real roots stay one block at the top: anything not marked real but above a real root (a pin made while
-    // Shared Tabs was off, one synced from another Mac, a reorder nobody could attribute) counts as real.
-    NSArray *promote = STRootsToMakeReal(roots, STReal);
+    // Shared Tabs was off, one synced from another Mac, a reorder nobody could attribute) counts as real. Saved only
+    // in the window being used, after its drag decisions; other windows just draw it that way meanwhile.
+    NSArray *promote = inUse ? STRootsToMakeReal(roots, STReal) : @[];
     if (promote.count) {
         [STReal addObjectsFromArray:promote];
+        changed = YES;
         STLog(@"%lu items above a real pinned item count as real: %@", (unsigned long)promote.count, promote);
     }
-    if (newKnown || promote.count) STSaveSets();
+    if (changed) STSaveSets();
 
-    // The line goes above the first root that is not real; everything from there down is shared.
-    NSUInteger firstShared = STFirstSharedIndex(roots, STReal);
+    // The line goes right below the last real root; everything from there down is shared.
+    NSUInteger firstShared = STSharedStartIndex(roots, STReal);
     NSSet *shared = [NSSet setWithArray:[roots subarrayWithRange:NSMakeRange(firstShared, roots.count - firstShared)]];
 
     STPlan *plan = [STPlan new];
@@ -456,7 +474,7 @@ NSArray<NSString *> *STSharedRootKeys(NSWindow *window) {
     if (!list || !STOutlineRoots(list, &roots) || ![DPSettingsDefaults() boolForKey:@"sharedTabs.seeded"]) return @[];
     STLoadSets();
     NSMutableArray *shared = [NSMutableArray array];
-    for (NSUInteger i = STFirstSharedIndex(roots, STReal); i < roots.count; i++)
+    for (NSUInteger i = STSharedStartIndex(roots, STReal); i < roots.count; i++)
         if ([STKnown containsObject:roots[i]]) [shared addObject:roots[i]];
     return shared;
 }

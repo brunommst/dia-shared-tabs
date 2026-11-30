@@ -16,8 +16,9 @@ typedef NS_ENUM(NSInteger, STSide) { STSideReal, STSideShared, STSideAtLine };
 // Which side a moved root landed on, from its new neighbours. STSideAtLine: between the last real and first shared item.
 STSide STSideByNeighbours(NSArray<NSString *> *roots, NSString *moved, NSSet<NSString *> *real);
 
-// Index of the first root that is not real (roots.count when all are real). The line sits above it.
-NSUInteger STFirstSharedIndex(NSArray<NSString *> *roots, NSSet<NSString *> *real);
+// Index right after the last real root (0 when none is real). The line sits above it; everything from there down is
+// shared, and anything above it counts as real whatever its mark says (the safe side).
+NSUInteger STSharedStartIndex(NSArray<NSString *> *roots, NSSet<NSString *> *real);
 
 // Roots not marked real that sit above the last real root, in order. Shared Tabs makes them real (the safe side),
 // so real roots always form a block at the top and the line sits right below it.

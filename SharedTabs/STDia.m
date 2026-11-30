@@ -117,15 +117,3 @@ int STPinnedStateOfRow(NSView *row) {
     BOOL *pinned = attributes ? DPIvar(attributes, "isInFavoritesOrPinnedContainer") : NULL;
     return pinned ? (*pinned ? 1 : 0) : -1;
 }
-
-NSView *STItemViewOf(NSView *row) {
-    // The collection view item that holds the row: a group's whole cell for a row inside a group, else the row's own cell.
-    for (NSView *view = row; view.superview; view = view.superview)
-        if ([view.superview isKindOfClass:NSCollectionView.class]) return view;
-    return row;
-}
-
-BOOL STRowInGroup(NSView *row) {
-    NSView *item = STItemViewOf(row);
-    return item != row && DPFindView(item, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabGroupHeader); }) != nil;
-}
