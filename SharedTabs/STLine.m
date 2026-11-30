@@ -466,7 +466,10 @@ NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     NSCollectionView *list = STListIn(window);
     id impl = list ? STImpl(list) : nil;
     if (!impl || !key) return nil;
-    const char *cls = [key hasPrefix:@"group:"] ? DPDiaTabGroupHeader : DPDiaTabView;
+    // A pinned folder's header is a HeaderView inside its TabGroupView; a normal group's header is a TabGroupCellView.
+    BOOL group = [key hasPrefix:@"group:"];
+    const char *cls = group ? DPDiaTabGroupHeader : DPDiaTabView;
+    BOOL (^matches)(NSView *) = ^BOOL(NSView *v) { return DPIsKind(v, cls) || (group && DPIsKind(v, DPDiaTabGroupCell)); };
     NSIndexPath *found = nil;
     NSCollectionViewItem *item = nil;
     for (NSInteger s = 0; s < list.numberOfSections && !found; s++) {
@@ -484,11 +487,13 @@ NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
         }
     }
     if (!found) return nil;
-    NSView *view = !item ? nil : DPIsKind(item.view, cls) ? item.view : DPFindView(item.view, ^BOOL(NSView *v) { return DPIsKind(v, cls); });
+    NSView *view = item ? DPFindView(item.view, ^BOOL(NSView *v) { return DPIsKind(v, cls); }) : nil;  // a HeaderView first
+    if (!view && item) view = DPFindView(item.view, matches);
     if (view) return view;
     // Fallback: any matching view on screen in this list whose item carries the key.
     NSMutableArray *seen = [NSMutableArray array];
-    for (NSView *candidate in DPFindViews(cls)) {
+    NSArray *candidates = group ? [DPFindViews(cls) arrayByAddingObjectsFromArray:DPFindViews(DPDiaTabGroupCell)] : DPFindViews(cls);
+    for (NSView *candidate in candidates) {
         if (candidate.window != window || STListOf(candidate) != list) continue;
         NSString *candidateKey = STKeyOfView(candidate);
         if ([candidateKey isEqualToString:key]) return candidate;
