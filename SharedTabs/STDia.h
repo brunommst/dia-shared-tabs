@@ -16,8 +16,6 @@ BOOL STDiaHealthy(void);  // NO after verify found a missing Dia piece; every ac
 void STSetDiaHealthy(BOOL healthy);
 BOOL STActive(void);      // patch on and Dia healthy
 
-typedef NS_ENUM(NSInteger, STRowKind) { STRowUnknown, STRowNormal, STRowPinned, STRowFavorite };
-
 BOOL STIsNormalBrowserWindow(NSWindow *window);
 NSArray<NSWindow *> *STBrowserWindows(void);  // normal browser windows, front first
 NSString *_Nullable STWindowID(NSWindow *window);
@@ -26,7 +24,6 @@ NSArray<NSView *> *STRowsIn(NSWindow *window);  // sidebar rows, top to bottom
 NSView *_Nullable STSelectedRow(NSWindow *window);
 NSString *_Nullable STTabIDForRow(NSView *row);
 NSView *_Nullable STRowForTabID(NSWindow *window, NSString *tabID);
-STRowKind STKindOfRow(NSView *row);  // builds the context menu: use only on a tab event
 // Cheap, no menu: 1 = pinned or favourite container, 0 = normal, -1 = unknown (no web page yet, e.g. New Tab page).
 int STPinnedStateOfRow(NSView *row);
 BOOL STRowInGroup(NSView *row);  // inside a tab group cell

@@ -79,3 +79,14 @@ ST_TEST(testGroupStateInOutline) {
     ST_ASSERT_EQ_NUM(STGroupStateInOutline(nil, A), -1);
     ST_ASSERT_EQ_NUM(STGroupStateInOutline(text, G), -1);  // groups themselves are not tabs
 }
+
+// Safe side: a root that is not marked real but sits above a real one counts as real, so the line can only sit
+// below every real pinned item and a real pinned tab never ends up on the shared side.
+ST_TEST(testRootsToMakeReal) {
+    NSSet *real = [NSSet setWithArray:@[ @"r1", @"r2" ]];
+    ST_ASSERT_EQ(STRootsToMakeReal(@[ @"r1", @"x", @"r2", @"s1" ], real), (@[ @"x" ]));
+    ST_ASSERT_EQ(STRootsToMakeReal(@[ @"x", @"y", @"r1", @"s1" ], real), (@[ @"x", @"y" ]));
+    ST_ASSERT_EQ(STRootsToMakeReal(@[ @"r1", @"r2", @"s1", @"s2" ], real), (@[]));
+    ST_ASSERT_EQ(STRootsToMakeReal(@[ @"s1", @"s2" ], [NSSet set]), (@[]));
+    ST_ASSERT_EQ(STRootsToMakeReal(@[], real), (@[]));
+}

@@ -7,6 +7,8 @@
 
 static NSMutableSet<NSString *> *STClosingIDs;
 BOOL STRowIsShared(NSView *row);
+NSString *STKeyOfView(NSView *view);
+NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll);
 
 BOOL STIsClosing(NSString *tabID) { return tabID && [STClosingIDs containsObject:tabID]; }
 
@@ -15,8 +17,16 @@ static void STForgetClosing(NSString *tabID) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [STClosingIDs removeObject:tabID]; });
 }
 
-static void STFinishClose(NSString *tabID, NSWindow *window, int tries) {
+// The unpinned tab lands at the top of the normal tabs, which can be scrolled out of sight in a long list: then it is
+// found by its list key (scrolling it into view) instead of among the rows on screen.
+static NSView *STUnpinnedRow(NSString *tabID, NSString *key, NSWindow *window) {
     NSView *row = STRowForTabID(window, tabID);
+    if (!row && key) row = STViewForKey(window, key, YES);
+    return row;
+}
+
+static void STFinishClose(NSString *tabID, NSString *key, NSWindow *window, int tries) {
+    NSView *row = STUnpinnedRow(tabID, key, window);
     NSView *content = row && STPinnedStateOfRow(row) == 0
         ? DPFindView(row, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); }) : nil;
     SEL clicked = NSSelectorFromString(@"closeButtonClicked");
@@ -34,16 +44,16 @@ static void STFinishClose(NSString *tabID, NSWindow *window, int tries) {
         STLog(@"could not close %@ after unpinning; it stays open", tabID);
         return STForgetClosing(tabID);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 50), dispatch_get_main_queue(), ^{ STFinishClose(tabID, window, tries - 1); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 50), dispatch_get_main_queue(), ^{ STFinishClose(tabID, key, window, tries - 1); });
 }
 
-static void STUnpinThenClose(NSString *tabID, NSWindow *window, int tries) {
-    NSView *row = STRowForTabID(window, tabID);
+static void STUnpinThenClose(NSString *tabID, NSString *key, NSWindow *window, int tries) {
+    NSView *row = STUnpinnedRow(tabID, key, window);
     __block BOOL unpinned = NO;
     if (row) DPWithoutAnimation(^{ unpinned = STRunMenuItem(row, STUnpinTitle); });
     if (unpinned) {
         [STSharedRegistry() removeTabID:tabID];
-        STFinishClose(tabID, window, 50);
+        STFinishClose(tabID, key, window, 50);
         return;
     }
     if (tries <= 0) {
@@ -51,7 +61,7 @@ static void STUnpinThenClose(NSString *tabID, NSWindow *window, int tries) {
         STLog(@"close %@: Unpin never became available; nothing closed", tabID);
         return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ STUnpinThenClose(tabID, window, tries - 1); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ STUnpinThenClose(tabID, key, window, tries - 1); });
 }
 
 // A shared tab below the line: Unpin, then the normal tab's own close. A tab inside a shared group leaves the group first.
@@ -59,15 +69,16 @@ BOOL STCloseShared(NSView *row) {
     NSString *tabID = STTabIDForRow(row);
     if (!tabID || !STActive() || STIsClosing(tabID) || STPinnedStateOfRow(row) != 1 || !STRowIsShared(row)) return NO;
     NSWindow *window = row.window;
+    NSString *key = STKeyOfView(row);  // a tab keeps its list key when Dia unpins it
     [STClosingIDs addObject:tabID];
     if (STRunMenuItem(row, STUnpinTitle)) {
         [STSharedRegistry() removeTabID:tabID];
-        STFinishClose(tabID, window, 50);
+        STFinishClose(tabID, key, window, 50);
         return YES;
     }
     if (STRunMenuItem(row, @"Remove from Group")) {
         STLog(@"close %@: left its group first", tabID);
-        STUnpinThenClose(tabID, window, 10);
+        STUnpinThenClose(tabID, key, window, 10);
         return YES;
     }
     [STClosingIDs removeObject:tabID];

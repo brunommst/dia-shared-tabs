@@ -72,3 +72,13 @@ NSInteger STGroupStateInOutline(NSString *text, NSString *uuid) {
     if (ancestry.location == NSNotFound || NSMaxRange(ancestry) >= value.length) return -1;
     return [value characterAtIndex:NSMaxRange(ancestry)] == ']' ? 0 : 1;
 }
+
+NSArray<NSString *> *STRootsToMakeReal(NSArray<NSString *> *roots, NSSet<NSString *> *real) {
+    NSInteger last = -1;
+    for (NSInteger i = 0; i < (NSInteger)roots.count; i++)
+        if ([real containsObject:roots[i]]) last = i;
+    NSMutableArray *add = [NSMutableArray array];
+    for (NSInteger i = 0; i < last; i++)
+        if (![real containsObject:roots[i]]) [add addObject:roots[i]];
+    return add;
+}

@@ -26,12 +26,19 @@ static const CGFloat STLineHeight = 2;
 static NSString *const STRealKey = @"sharedTabs.realRoots";
 static NSString *const STKnownKey = @"sharedTabs.knownRoots";
 
-static char STPlanKey, STLedgerKey, STHeightKey, STLineKey, STOrderKey, STSignatureKey, STWantedKey;
+static char STPlanKey, STLedgerKey, STHeightKey, STLineKey, STOrderKey, STSignatureKey, STWantedKey, STHiddenKey;
 
 #pragma mark - Saved state
 
 static NSMutableSet<NSString *> *STReal, *STKnown;
 static NSUInteger STGeneration;  // bumped whenever the real set changes, so cached plans are rebuilt
+static NSMutableSet<NSString *> *STOwnPins;  // list keys of tabs Shared Tabs pinned this launch: never real by default
+
+void STNoteOwnPin(NSString *key) {
+    if (!key) return;
+    if (!STOwnPins) STOwnPins = [NSMutableSet set];
+    [STOwnPins addObject:key];
+}
 
 static void STLoadSets(void) {
     if (STReal) return;
@@ -183,7 +190,9 @@ static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list
     BOOL seen = NO;
     for (NSString *root in roots) seen |= [STKnown containsObject:root];
     if (!seen && roots.count) {
-        [STReal addObjectsFromArray:roots];  // safe side until the seed below runs with live cells
+        // Safe side until the seed below runs with live cells; tabs Shared Tabs itself just pinned stay shared.
+        for (NSString *root in roots)
+            if (![STOwnPins containsObject:root]) [STReal addObject:root];
         [STKnown addObjectsFromArray:roots];
         STSaveSets();
         STLog(@"first sight of %lu roots: all real until seeded", (unsigned long)roots.count);
@@ -198,13 +207,20 @@ static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list
         if (moved) STDecideMove(moved, roots, list, STLineMidY(list));
         else
             for (NSString *root in roots)
-                if (![previous containsObject:root]) STDecideMove(root, roots, list, STLineMidY(list));
+                if (![previous containsObject:root] && ![STOwnPins containsObject:root]) STDecideMove(root, roots, list, STLineMidY(list));
     }
     DPSet(layout, &STOrderKey, roots);
     BOOL newKnown = NO;
     for (NSString *root in roots)
         if (![STKnown containsObject:root]) { [STKnown addObject:root]; newKnown = YES; }
-    if (newKnown) STSaveSets();
+    // Real roots stay one block at the top: anything not marked real but above a real root (a pin made while
+    // Shared Tabs was off, one synced from another Mac, a reorder nobody could attribute) counts as real.
+    NSArray *promote = STRootsToMakeReal(roots, STReal);
+    if (promote.count) {
+        [STReal addObjectsFromArray:promote];
+        STLog(@"%lu items above a real pinned item count as real: %@", (unsigned long)promote.count, promote);
+    }
+    if (newKnown || promote.count) STSaveSets();
 
     // The line goes above the first root that is not real; everything from there down is shared.
     NSUInteger firstShared = STFirstSharedIndex(roots, STReal);
@@ -243,6 +259,8 @@ static CGFloat STWant(STPlan *plan, NSIndexPath *path) {
 static void STApply(NSCollectionViewLayout *layout, STPlan *plan) {
     NSCollectionView *list = layout.collectionView;
     NSMapTable *ledger = STLedger(layout);
+    NSHashTable *hidden = DPGet(layout, &STHiddenKey);  // only what Shared Tabs hid is ever shown again
+    if (!hidden) DPSet(layout, &STHiddenKey, hidden = [NSHashTable weakObjectsHashTable]);
     CGFloat bottomShift = 0;
     for (NSInteger s = 0; s < list.numberOfSections; s++) {
         for (NSInteger i = 0, count = [list numberOfItemsInSection:s]; i < count; i++) {
@@ -253,9 +271,14 @@ static void STApply(NSCollectionViewLayout *layout, STPlan *plan) {
             BOOL separator = plan && s == plan.section && i == plan.separatorItem;
             NSRect frame = NSOffsetRect(base, 0, want);
             if (!NSEqualRects(a.frame, frame)) a.frame = frame;
-            if (separator || [ledger objectForKey:a]) {
-                a.hidden = separator;
-                a.alpha = separator ? 0 : 1;
+            if (separator) {
+                a.hidden = YES;
+                a.alpha = 0;
+                [hidden addObject:a];
+            } else if ([hidden containsObject:a]) {
+                a.hidden = NO;
+                a.alpha = 1;
+                [hidden removeObject:a];
             }
             [ledger setObject:@[ [NSValue valueWithRect:frame], @(want) ] forKey:a];
             bottomShift = want;
@@ -305,10 +328,11 @@ static NSString *STSignature(NSCollectionView *list) {
     id impl = STImpl(list);
     if (!impl) return nil;
     NSMutableString *signature = [NSMutableString stringWithFormat:@"g%lu", (unsigned long)STGeneration];
+    NSInteger pinned = STPinnedSection(list, impl);
     for (NSInteger s = 0; s < list.numberOfSections; s++) {
         NSInteger count = [list numberOfItemsInSection:s];
         [signature appendFormat:@"|%ld:", (long)count];
-        for (NSInteger i = 0; i < count && s == 0; i++)
+        for (NSInteger i = 0; i < count && s == pinned; i++)
             [signature appendFormat:@"%p,", ((id (*)(id, SEL, id))objc_msgSend)(impl, @selector(itemIdentifierForIndexPath:), [NSIndexPath indexPathForItem:i inSection:s])];
     }
     return signature;
@@ -508,13 +532,23 @@ NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     return nil;
 }
 
+static NSMapTable<NSCollectionView *, NSString *> *STOutlineTexts;  // one outline text per list, during a sweep only
+
+void STBeginSweepCache(void) { STOutlineTexts = [NSMapTable weakToStrongObjectsMapTable]; }
+void STEndSweepCache(void) { STOutlineTexts = nil; }
+
 // 1 when a visible row sits inside a tab group (normal or pinned), 0 when loose, -1 unknown. Read outside layout.
 int STRowGroupState(NSView *row) {
     NSString *key = STKeyOfView(row);
     NSCollectionView *list = [key hasPrefix:@"tab:"] ? STListOf(row) : nil;
-    NSView *tabList = list ? STTabListViewOf(list) : nil;
-    id outline = tabList ? DPSwiftValue(tabList, @"appliedOutlineModel") : nil;
-    NSString *text = outline ? [DPSwiftValue(outline, @"indexPaths") description] : nil;
+    if (!list) return -1;
+    NSString *text = [STOutlineTexts objectForKey:list];
+    if (!text) {
+        NSView *tabList = STTabListViewOf(list);
+        id outline = tabList ? DPSwiftValue(tabList, @"appliedOutlineModel") : nil;
+        text = outline ? [DPSwiftValue(outline, @"indexPaths") description] : nil;
+        if (text) [STOutlineTexts setObject:text forKey:list];
+    }
     return (int)STGroupStateInOutline(text, [key substringFromIndex:4]);
 }
 
@@ -541,7 +575,20 @@ void STScheduleDividerUpdate(void) {
     });
 }
 
-void STSettlePendingDrop(void) {}  // moves are decided inside the layout pass that shows them
+
+// At switch-on nothing is shared yet: every pinned item that exists now is the owner's own, so it is real.
+void STMarkAllRootsReal(void) {
+    STLoadSets();
+    NSUInteger before = STReal.count;
+    for (NSView *view in DPFindViews(DPDiaTabListCollection)) {
+        NSArray<NSString *> *roots = nil;
+        if (!STOutlineRoots((NSCollectionView *)view, &roots)) continue;
+        [STReal addObjectsFromArray:roots];
+        [STKnown addObjectsFromArray:roots];
+    }
+    STSaveSets();
+    STLog(@"switch-on: %lu pinned items marked real", (unsigned long)(STReal.count - before));
+}
 
 // First run only: roots above the first row Shared Tabs pinned are real; that row's root and everything after are shared.
 static void STSeedFromCells(void) {

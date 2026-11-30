@@ -11,6 +11,7 @@ NSArray<NSString *> *STSharedRootKeys(NSWindow *window);
 NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly);
 NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll);
 NSString *STKeyOfView(NSView *view);
+void STMarkAllRootsReal(void);
 BOOL STCloseShared(NSView *row);
 void STScheduleSweep(void);
 void STScheduleDividerUpdate(void);
@@ -67,11 +68,11 @@ static BOOL STNotFavourite(NSString *lower) {
     return ![lower containsString:@"favorit"] && ![lower containsString:@"favourit"];
 }
 
-// Dia's item that pins a whole group into the pinned section. A bare "Pin" could mean Favourites, so it does not count.
+// Dia's item that pins a whole group into the pinned section. A bare "Pin" could mean Favourites and "Pin as Tab" acts
+// on one tab, so the title must name the group or folder.
 static BOOL STIsGroupPin(NSString *title) {
     NSString *lower = title.lowercaseString;
-    return [lower hasPrefix:@"pin"] && STNotFavourite(lower) && ![lower containsString:@"extension"] &&
-           ([lower containsString:@"tab"] || [lower containsString:@"group"] || [lower containsString:@"folder"]);
+    return [lower hasPrefix:@"pin"] && STNotFavourite(lower) && ([lower containsString:@"group"] || [lower containsString:@"folder"]);
 }
 
 static BOOL STIsGroupUnpin(NSString *title) {
@@ -154,15 +155,20 @@ static void STFinishUnshare(BOOL keepNormal, NSUInteger done, NSUInteger total, 
     });
 }
 
-static void STUnshareNext(NSArray<NSString *> *keys, NSUInteger index, NSUInteger done, BOOL keepNormal, void (^finished)(void)) {
-    if (index >= keys.count) return STFinishUnshare(keepNormal, done, keys.count, finished);
-    NSString *key = keys[index];
-    NSWindow *front = STFrontWindow();
+// Each step is @[key, window]: the item and a window whose sidebar shows it (windows of another profile have their own).
+static void STUnshareNext(NSArray<NSArray *> *steps, NSUInteger index, NSUInteger done, BOOL keepNormal, void (^finished)(void)) {
+    if (index >= steps.count) return STFinishUnshare(keepNormal, done, steps.count, finished);
+    NSString *key = steps[index][0];
+    NSWindow *owner = steps[index][1];
     BOOL group = [key hasPrefix:@"group:"];
-    NSView *seen = front ? STViewForKey(front, key, YES) : nil;
+    NSView *seen = STViewForKey(owner, key, YES);
     NSString *tabID = group || !seen ? nil : STTabIDForRow(seen);
-    NSWindow *home = STHomeWindow(tabID, front);
-    NSView *view = home == front ? seen : STViewForKey(home, key, YES);
+    NSWindow *home = STHomeWindow(tabID, owner);
+    NSView *view = home == owner ? seen : STViewForKey(home, key, YES);
+    if (!view) {  // the home window belongs to another space: fall back to the window that showed the item
+        home = owner;
+        view = seen;
+    }
     __block BOOL unpinned = NO;
     if (view) {
         DPWithoutAnimation(^{
@@ -178,18 +184,25 @@ static void STUnshareNext(NSArray<NSString *> *keys, NSUInteger index, NSUIntege
     if (unpinned && tabID) [STSharedRegistry() removeTabID:tabID];
     STLog(@"unshare %@ into %@: %@", key, home.title, unpinned ? @"done" : view ? @"no Unpin in its menu" : @"not found");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
-        STUnshareNext(keys, index + 1, done + (unpinned ? 1 : 0), keepNormal, finished);
+        STUnshareNext(steps, index + 1, done + (unpinned ? 1 : 0), keepNormal, finished);
     });
 }
 
-// Bottom item first: Dia puts an unpinned tab at the top of the normal tabs, so the order comes out the same.
+// Every window's pinned list, each item once. Bottom item first: Dia puts an unpinned tab at the top of the normal
+// tabs, so the order comes out the same.
 static void STUnshareAll(BOOL keepNormal, void (^finished)(void)) {
     if (STUnsharing) return;
-    NSWindow *front = STFrontWindow();
-    NSArray<NSString *> *keys = front ? STSharedRootKeys(front) : @[];
-    STLog(@"unshare all (%@): %lu shared items", keepNormal ? @"command" : @"switched off", (unsigned long)keys.count);
+    NSMutableArray<NSArray *> *steps = [NSMutableArray array];
+    NSMutableSet<NSString *> *queued = [NSMutableSet set];
+    for (NSWindow *window in STBrowserWindows())
+        for (NSString *key in STSharedRootKeys(window).reverseObjectEnumerator)
+            if (![queued containsObject:key]) {
+                [queued addObject:key];
+                [steps addObject:@[ key, window ]];
+            }
+    STLog(@"unshare all (%@): %lu shared items", keepNormal ? @"command" : @"switched off", (unsigned long)steps.count);
     STUnsharing = YES;
-    STUnshareNext(keys.reverseObjectEnumerator.allObjects, 0, 0, keepNormal, finished);
+    STUnshareNext(steps, 0, 0, keepNormal, finished);
 }
 
 // Switched off while Dia was quitting or before windows exist: try again until a window list is there.
@@ -201,6 +214,7 @@ static void STUnshareWhenReady(int tries) {
     }
     STUnsharePending = NO;
     if (DPSharedTabs.on) return;  // switched back on meanwhile
+    if (!front) return STLog(@"switched off with no browser window: unsharing at the next launch");
     STUnshareAll(NO, ^{
         if (!DPSharedTabs.on) [DPSettingsDefaults() setBool:NO forKey:STWasOnKey];
     });
@@ -210,10 +224,13 @@ static void STUnshareWhenReady(int tries) {
 // Shared Tabs off never touches pinned tabs, while one switched off during a quit still unshares.
 void STLifecycleSwitched(BOOL on) {
     STUnshareItem.hidden = !on;
+    // Pausing DiaTweaks turns the patch off but keeps the owner's setting on: shared tabs stay pinned (spec 5.9).
+    if (!on && DPSavedOn(&DPSharedTabs)) return;
     BOOL was = [DPSettingsDefaults() boolForKey:STWasOnKey];
     if (on == was) return;
     if (on) {
         [DPSettingsDefaults() setBool:YES forKey:STWasOnKey];
+        STMarkAllRootsReal();  // nothing is shared yet, so every pinned item now is the owner's own
         [STKeptSet() removeAllObjects];
         STSaveKept();
         [STGroupsWithoutPin removeAllObjects];
@@ -230,7 +247,7 @@ void STLifecycleSwitched(BOOL on) {
 #pragma mark - Cleanup
 
 static void STCloseNext(NSArray<NSString *> *tabIDs, NSUInteger index, NSUInteger closed) {
-    if (index >= tabIDs.count || closed >= STMaxClosesPerRun || !STActive()) {
+    if (index >= tabIDs.count || closed >= STMaxClosesPerRun || !STActive() || STUnsharing) {
         if (closed) STLog(@"cleanup: closed %lu unused shared tabs", (unsigned long)closed);
         return;
     }

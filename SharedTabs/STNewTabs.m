@@ -6,14 +6,20 @@
 
 static BOOL STSweepPending;
 static NSMutableSet<NSString *> *STPinning;  // tab IDs with a pin in flight
-static NSMutableSet<NSString *> *STLogged;   // tab IDs already logged as having no Pin as Tab, so the log stays short
-static int STPinFailures;                    // web-page rows in a row whose menu had no usable Pin as Tab
+static NSMutableSet<NSString *> *STNoPin;    // tab IDs whose menu has no Pin as Tab at all: left normal this launch
+static NSMutableSet<NSString *> *STMissing;  // such tabs since the last successful pin (3 = Dia probably renamed it)
+static NSMutableDictionary<NSString *, NSArray *> *STNoted;  // tab ID -> @[date, window ID] last written as selected
 
 void STShareRow(NSView *row, NSWindow *window, int tries);
 BOOL STIsClosing(NSString *tabID);
 void STScheduleDividerUpdate(void);
+void STScheduleSweep(void);
 int STRowSharedState(NSView *row);
 int STRowGroupState(NSView *row);
+void STNoteOwnPin(NSString *key);
+NSString *STKeyOfView(NSView *view);
+void STBeginSweepCache(void);
+void STEndSweepCache(void);
 BOOL STKeptNormal(NSView *row);
 BOOL STLifecycleBusy(void);
 void STShareNormalGroups(NSWindow *window);
@@ -37,29 +43,57 @@ static void STFinishShare(NSString *tabID, int tries) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ STFinishShare(tabID, tries - 1); });
 }
 
+static BOOL STMenuHasTitle(NSMenu *menu, NSString *title) {
+    for (NSMenuItem *item in menu.itemArray)
+        if ([item.title caseInsensitiveCompare:title] == NSOrderedSame || (item.submenu && STMenuHasTitle(item.submenu, title))) return YES;
+    return NO;
+}
+
 void STShareRow(NSView *row, NSWindow *window, int tries) {
     NSString *tabID = STTabIDForRow(row);
-    if (!tabID || !STActive() || [STPinning containsObject:tabID] || [STSharedRegistry() containsTabID:tabID]) return;
-    [STPinning addObject:tabID];
-    if (!STRunMenuItem(row, STPinTitle)) {
-        [STPinning removeObject:tabID];
-        if (![STLogged containsObject:tabID]) STLog(@"Pin as Tab not available for %@; will retry on a later event", tabID);
-        [STLogged addObject:tabID];
-        // DiaTweaks runs .verify only in its test harness, so Shared Tabs notices a renamed menu item itself.
-        if (++STPinFailures >= 3 && STDiaHealthy()) {
+    if (!tabID || !STActive() || STLifecycleBusy() || [STPinning containsObject:tabID] || [STNoPin containsObject:tabID] ||
+        [STSharedRegistry() containsTabID:tabID])
+        return;
+    __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
+    NSMenuItem *pin = STShownItem(menu, STPinTitle);
+    if (!pin) {
+        if (STMenuHasTitle(menu, STPinTitle)) return;  // greyed out while the page loads: try again on a later event
+        // No Pin as Tab at all (an internal page, say): leave this tab normal. Three different tabs like that with no
+        // successful pin in between means Dia renamed the item: Shared Tabs stops acting until one works again.
+        [STNoPin addObject:tabID];
+        [STMissing addObject:tabID];
+        STLog(@"Pin as Tab missing for %@; it stays a normal tab", tabID);
+        if (STMissing.count >= 3 && STDiaHealthy()) {
             STSetDiaHealthy(NO);
-            STLog(@"Pin as Tab missing on 3 web pages in a row: Shared Tabs stops acting until relaunch");
+            STLog(@"Pin as Tab missing on 3 tabs in a row: Shared Tabs pauses until Dia's menu has it again");
         }
         return;
     }
-    STPinFailures = 0;
+    [STMissing removeAllObjects];
+    [STPinning addObject:tabID];
+    STNoteOwnPin(STKeyOfView(row));  // the line keeps it on the shared side whatever window is in front
+    [pin.menu performActionForItemAtIndex:[pin.menu indexOfItem:pin]];
     STFinishShare(tabID, tries);
+}
+
+// While paused for a missing Pin as Tab: the window's selected tab shows Dia's pin items again, so act again.
+static void STRecheckHealth(NSWindow *window) {
+    if (STDiaHealthy() || !DPSharedTabs.on || !STIsNormalBrowserWindow(window)) return;
+    NSView *row = STSelectedRow(window);
+    __attribute__((objc_precise_lifetime)) NSMenu *menu = row ? STInternalMenu(row) : nil;
+    if (!STShownItem(menu, STPinTitle) && !STShownItem(menu, STUnpinTitle)) return;
+    [STMissing removeAllObjects];
+    STSetDiaHealthy(YES);
+    STLog(@"Dia's pin items are back: Shared Tabs acts again");
+    STScheduleSweep();
 }
 
 static void STSweep(void) {
     STSweepPending = NO;
     if (!STActive() || STLifecycleBusy()) return;
     STRegistry *registry = STSharedRegistry();
+    NSUInteger changes = 0;
+    STBeginSweepCache();
     for (NSWindow *window in STBrowserWindows()) {
         for (NSView *row in STRowsIn(window)) {
             NSString *tabID = STTabIDForRow(row);
@@ -70,6 +104,7 @@ static void STSweep(void) {
                 // Unpinned behind our back (moved into a group, dragged out, or Dia's Unpin): it is a normal tab again.
                 [registry removeTabID:tabID];
                 registered = NO;
+                changes++;
                 STLog(@"%@ is a normal tab again; registry updated", tabID);
             }
             if (state == 1) {
@@ -77,28 +112,39 @@ static void STSweep(void) {
                 // one dragged above it is a real pinned tab that cleanup must never close.
                 int shared = STRowSharedState(row);
                 if (shared == 1 && !registered) {
+                    changes++;
                     [registry addTabID:tabID at:[NSDate date]];
                     STLog(@"%@ is below the line: shared", tabID);
                 } else if (shared == 0 && registered) {
+                    changes++;
                     [registry removeTabID:tabID];
                     STLog(@"%@ is above the line: a real pinned tab", tabID);
                 }
                 continue;
             }
             if (registered || state != 0) continue;  // shared, favourite, or no page yet
-            int grouped = STRowGroupState(row);      // Dia's outline; the cell check only when that is unknown
-            if (grouped == 1 || (grouped < 0 && STRowInGroup(row))) continue;  // its group is shared whole, below
+            // Only a tab Dia's outline shows as loose: pinning a grouped tab alone would pull it out of its group,
+            // so an unknown answer leaves the tab alone. Its group is shared whole, below.
+            if (STRowGroupState(row) != 0) continue;
             if (STKeptNormal(row)) continue;         // unshared by "Unshare All Tabs"
+            changes++;
             STShareRow(row, window, 20);
         }
         STShareNormalGroups(window);
         NSView *selected = STSelectedRow(window);
         NSString *selectedID = STTabIDForRow(selected);
         NSString *windowID = STWindowID(window);
-        if (selectedID && windowID && [registry containsTabID:selectedID])
-            [registry noteSelected:selectedID window:windowID at:[NSDate date]];
+        NSArray *noted = selectedID ? STNoted[selectedID] : nil;
+        // Written when the tab or window changes, else at most every 5 minutes: cleanup counts in hours.
+        BOOL stale = !noted || ![noted[1] isEqual:windowID] || -[noted[0] timeIntervalSinceNow] > 300;
+        if (selectedID && windowID && stale && [registry containsTabID:selectedID]) {
+            NSDate *now = [NSDate date];
+            [registry noteSelected:selectedID window:windowID at:now];
+            STNoted[selectedID] = @[ now, windowID ];
+        }
     }
-    STScheduleDividerUpdate();  // rows that just appeared can move the line
+    STEndSweepCache();
+    if (changes) STScheduleDividerUpdate();
 }
 
 void STScheduleSweep(void) {
@@ -120,12 +166,17 @@ static void STRow_viewDidMoveToWindow(NSView *self, SEL _cmd) {
 
 void STInstallNewTabs(void) {
     STPinning = [NSMutableSet set];
-    STLogged = [NSMutableSet set];
+    STNoPin = [NSMutableSet set];
+    STMissing = [NSMutableSet set];
+    STNoted = [NSMutableDictionary dictionary];
     DPHook(DPDiaWebContents, @selector(setVisibility:), (IMP)STPage_setVisibility);
     DPOnLaunch(^{
         DPHook(DPDiaTabView, @selector(viewDidMoveToWindow), (IMP)STRow_viewDidMoveToWindow);
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
-                                                    usingBlock:^(NSNotification *note) { STScheduleSweep(); }];
+                                                    usingBlock:^(NSNotification *note) {
+            STRecheckHealth(note.object);
+            STScheduleSweep();
+        }];
         STScheduleSweep();
     });
 }
