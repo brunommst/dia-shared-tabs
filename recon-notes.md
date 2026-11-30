@@ -35,3 +35,26 @@ Read-only. Nothing in Dia.app, DiaTweaks or Dia's data was changed.
 
 - What the source window shows after a pinned page moves away (a blank pane, a snapshot, or another tab).
 - Whether Dia has more than one space per profile in this build.
+
+## Learned while building (Dia 1.58.2, 2026-11-26 to 2026-11-30)
+
+- **Page moves:** Dia's Swift code calls `-[ArcBrowser takeOwnershipOfWebContents:]` (`v24@0:8@16`, argument an
+  `ArcWebContents`) about 20 ms after a window becomes key, for ⌘` and clicks alike. It is the only Objective-C
+  hand-over point (no relinquish call is visible). The old window then shows `ContentPane.ContentPanePlaceholderViewController`:
+  a still picture of the page (`snapshot` image + `backgroundColor`), with no text or click action of its own.
+- **Sidebar list:** `TabList.TabListView.CollectionView`; `dataSource._impl` answers `itemIdentifierForIndexPath:` and
+  `sectionIdentifiers` (sections `tabSection(...SectionID.pinned)`, `tabSection(...SectionID.tabs)`, `newTab`).
+  `TabListView.appliedOutlineModel.indexPaths` gives every tab's section, root index and `groupAncestry`, for normal tabs too.
+- **IDs:** sidebar cell row IDs (first UUID of the row state) differ from the list's item UUIDs and from Dia's
+  scripting tab IDs. Do not mix them.
+- **Groups:** a pinned folder's header is a `TabGroupView` `HeaderView`; a normal group's header is a `TabGroupCellView`
+  item, and each child tab is its own list item. No view up a normal group header's chain answers `menuForEvent:`, so
+  Dia builds the group menu another way (not found).
+- **Moving pinned tabs:** the grouping delegate (`ADK.ChromiumBrowser`) only moves groups
+  (`browser:moveTabGroupWithId:toNewIndex:completion:`) and refuses to make a group from a pinned tab, so a pinned
+  tab cannot be placed at a chosen index.
+- **Menus:** short titles such as "Pin", "Unpin", "Pin as Tab" are Swift small strings, not findable with `strings`.
+  Normal rows offer "Pin" and "Pin as Tab"; pinned rows "Unpin" and "Edit Pinned Page" → "Replace Pinned URL with Current".
+- **Clean Tabs:** `company.thebrowser.dia` `autoCleanInactiveTabsEnabled` (bool) and `autoCleanInactiveTabsThreshold`
+  (`twelveHours`, `twentyFourHours`, `threeDays`, `sevenDays`; the UI minimum is 12 hours).
+- **DiaTweaks:** `.verify` runs only in its test harness and `.apply` is not called at launch, only on toggles.
