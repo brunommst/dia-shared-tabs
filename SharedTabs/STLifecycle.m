@@ -185,7 +185,8 @@ static void STUnshareWhenReady(int tries) {
     });
 }
 
-// From .apply. Acts only on a real change, so a launch with Shared Tabs off never touches pinned tabs.
+// From .apply, and once at launch (DiaTweaks does not call .apply then). Acts only on a real change, so a launch with
+// Shared Tabs off never touches pinned tabs, while one switched off during a quit still unshares.
 void STLifecycleSwitched(BOOL on) {
     STUnshareItem.hidden = !on;
     BOOL was = [DPSettingsDefaults() boolForKey:STWasOnKey];
@@ -223,13 +224,20 @@ static void STCloseNext(NSArray<NSString *> *tabIDs, NSUInteger index, NSUIntege
     });
 }
 
+// Dia's Clean Tabs setting in seconds, or -1 when it is off. *raw gets the stored name.
+static NSTimeInterval STDiaThreshold(NSString **raw) {
+    NSUserDefaults *dia = NSUserDefaults.standardUserDefaults;
+    NSString *name = [[dia stringForKey:@"autoCleanInactiveTabsThreshold"] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\""]];
+    if (raw) *raw = name;
+    return STCleanupThreshold([dia boolForKey:@"autoCleanInactiveTabsEnabled"], name);
+}
+
 static void STRunCleanupIfDue(void) {
     if (!STActive() || STUnsharing) return;
     NSDate *now = [NSDate date];
     if (!STCleanupDue([DPSettingsDefaults() objectForKey:STLastCleanupKey], now)) return;
-    NSUserDefaults *dia = NSUserDefaults.standardUserDefaults;
-    NSString *raw = [[dia stringForKey:@"autoCleanInactiveTabsThreshold"] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\""]];
-    NSTimeInterval threshold = STCleanupThreshold([dia boolForKey:@"autoCleanInactiveTabsEnabled"], raw);
+    NSString *raw = nil;
+    NSTimeInterval threshold = STDiaThreshold(&raw);
     if (threshold < 0) return;
     [DPSettingsDefaults() setObject:now forKey:STLastCleanupKey];
     NSMutableArray<NSString *> *due = [[STSharedRegistry() tabIDsInactiveSince:[now dateByAddingTimeInterval:-threshold]] mutableCopy];
@@ -251,17 +259,21 @@ void STInstallLifecycle(void) {
             if (STActive()) STUnshareAll(YES, nil);
         });
         STUnshareItem.hidden = !DPSharedTabs.on;
+        if (![DPSettingsDefaults() objectForKey:STWasOnKey]) [DPSettingsDefaults() setBool:DPSharedTabs.on forKey:STWasOnKey];
+        else STLifecycleSwitched(DPSharedTabs.on);
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
                                                     usingBlock:^(NSNotification *note) { STRunCleanupIfDue(); }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ STRunCleanupIfDue(); });
         if ([DPSettingsDefaults() boolForKey:@"sharedTabsDebug"])
-            DPAddMenuItem(@"Window", @"Shared Tabs: Make Selected Tab 9 Hours Old", ^{
+            DPAddMenuItem(@"Window", @"Shared Tabs: Make Selected Tab Unused", ^{
                 NSWindow *window = STFrontWindow();
                 NSString *tabID = STTabIDForRow(STSelectedRow(window));
+                NSTimeInterval threshold = STDiaThreshold(NULL);
+                if (threshold < 0) return STLog(@"age: Clean Tabs is off in Dia, so nothing would be cleaned");
                 if (!tabID || ![STSharedRegistry() containsTabID:tabID]) return STLog(@"age: the selected tab is not a shared tab");
-                [STSharedRegistry() noteSelected:tabID window:STWindowID(window) ?: @"" at:[NSDate dateWithTimeIntervalSinceNow:-9 * 3600]];
+                [STSharedRegistry() noteSelected:tabID window:STWindowID(window) ?: @"" at:[NSDate dateWithTimeIntervalSinceNow:-threshold - 3600]];
                 [DPSettingsDefaults() removeObjectForKey:STLastCleanupKey];
-                STLog(@"age: %@ last selected 9 hours ago; cleanup runs at the next window switch", tabID);
+                STLog(@"age: %@ last selected an hour past the Clean Tabs limit; cleanup runs at the next window switch", tabID);
             });
     });
 }
