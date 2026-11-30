@@ -18,24 +18,3 @@ NSTimeInterval STCleanupThreshold(BOOL enabled, NSString *raw) {
 BOOL STCleanupDue(NSDate *lastRun, NSDate *now) {
     return !lastRun || [now timeIntervalSinceDate:lastRun] >= 3600;
 }
-
-STPlacement STPlacementFromChoice(NSString *choice) {
-    if ([choice isEqualToString:@"top"]) return STPlacementTop;
-    if ([choice isEqualToString:@"nextToCurrent"]) return STPlacementNextToCurrent;
-    return STPlacementBottom;
-}
-
-NSInteger STTargetIndex(STPlacement placement, NSArray<NSString *> *sharedOrder, NSString *currentTabID, NSString *openerTabID) {
-    NSInteger count = (NSInteger)sharedOrder.count;
-    NSUInteger opener = openerTabID ? [sharedOrder indexOfObject:openerTabID] : NSNotFound;
-    if (opener != NSNotFound) return (NSInteger)opener + 1;
-    switch (placement) {
-        case STPlacementTop: return 0;
-        case STPlacementNextToCurrent: {
-            NSUInteger current = currentTabID ? [sharedOrder indexOfObject:currentTabID] : NSNotFound;
-            return current == NSNotFound ? count : (NSInteger)current + 1;
-        }
-        case STPlacementBottom: return count;
-    }
-    return count;
-}

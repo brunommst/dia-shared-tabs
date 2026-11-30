@@ -12,17 +12,6 @@ void STInstallDebug(void);
 void STScheduleDividerUpdate(void);
 void STScheduleSweep(void);
 
-static NSMenu *STPlacementChoices(void) {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"New tabs"];
-    NSArray *choices = @[ @[ @"Bottom of shared tabs", @"bottom" ], @[ @"Top of shared tabs", @"top" ], @[ @"Next to current tab", @"nextToCurrent" ] ];
-    for (NSArray *choice in choices) {
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:choice[0] action:nil keyEquivalent:@""];
-        item.representedObject = choice[1];
-        [menu addItem:item];
-    }
-    return menu;
-}
-
 static NSString *STItemInfo(NSMenu *menu, NSString *title) {
     for (NSMenuItem *item in menu.itemArray) {
         if ([item.title isEqualToString:title])
@@ -114,9 +103,6 @@ DP_PATCH(DPSharedTabs) {
     .symbol = @"rectangle.on.rectangle",
     .tint = @"systemBlueColor",
     .section = @"Sidebar & Tab Bar",
-    .choice = @"sharedTabsNewTabPlacement",
-    .defaultChoice = @"bottom",
-    .choices = STPlacementChoices,
     .install = STInstallSharedTabs,
     .verify = STVerifySharedTabs,
     .apply = STApplySharedTabs,
