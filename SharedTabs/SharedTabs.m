@@ -8,6 +8,7 @@ void STInstallLine(void);
 void STInstallQuirks(void);
 void STInstallOverlay(void);
 void STInstallLifecycle(void);
+void STInstallProbe(void);
 void STLifecycleSwitched(BOOL on);
 void STRefreshOverlays(void);
 void STScheduleDividerUpdate(void);
@@ -20,6 +21,7 @@ static void STInstallSharedTabs(void) {
     STInstallQuirks();
     STInstallOverlay();
     STInstallLifecycle();
+    STInstallProbe();
     DPOnLaunch(^{
         STLog(@"Shared Tabs loaded, on=%d", DPSharedTabs.on);
     });
