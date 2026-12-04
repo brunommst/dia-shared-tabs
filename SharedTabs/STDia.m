@@ -111,9 +111,13 @@ BOOL STRunMenuItem(NSView *row, NSString *title) {
     return YES;
 }
 
+int STListPinnedStateOfRow(NSView *row);
+
 int STPinnedStateOfRow(NSView *row) {
     NSView *content = row ? DPFindView(row, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); }) : nil;
     __attribute__((objc_precise_lifetime)) id attributes = content ? DPAttributes(content) : nil;
     BOOL *pinned = attributes ? DPIvar(attributes, "isInFavoritesOrPinnedContainer") : NULL;
-    return pinned ? (*pinned ? 1 : 0) : -1;
+    if (pinned) return *pinned ? 1 : 0;
+    // Dia 1.60 dropped that field: the sidebar list's section says it instead (pinned section or normal tabs).
+    return STListPinnedStateOfRow(row);
 }

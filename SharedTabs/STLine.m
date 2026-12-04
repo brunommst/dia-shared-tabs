@@ -466,6 +466,22 @@ static NSInteger STNormalSection(NSCollectionView *list, id impl) {
     return NSNotFound;
 }
 
+// 1 when a visible row sits in the pinned section of its sidebar list, 0 in the normal tabs, -1 unknown.
+int STListPinnedStateOfRow(NSView *row) {
+    NSCollectionView *list = STListOf(row);
+    id impl = list ? STImpl(list) : nil;
+    if (!impl) return -1;
+    for (NSCollectionViewItem *item in list.visibleItems) {
+        if (![row isDescendantOf:item.view]) continue;
+        NSIndexPath *path = [list indexPathForItem:item];
+        if (!path) return -1;
+        if (path.section == STPinnedSection(list, impl)) return 1;
+        if (path.section == STNormalSection(list, impl)) return 0;
+        return -1;
+    }
+    return -1;
+}
+
 // Shared roots in this window's list, top to bottom: from the first root that is not real, only roots the line has seen.
 // Empty until the first run is seeded, so a fresh install never mistakes real pinned items for shared ones.
 NSArray<NSString *> *STSharedRootKeys(NSWindow *window) {

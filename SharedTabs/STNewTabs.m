@@ -10,6 +10,7 @@ static NSMutableSet<NSString *> *STNoPin;    // tab IDs whose menu has no Pin as
 static NSMutableSet<NSString *> *STMissing;  // such tabs since the last successful pin (3 = Dia probably renamed it)
 static NSMutableDictionary<NSString *, NSArray *> *STNoted;  // tab ID -> @[date, window ID] last written as selected
 static NSMutableSet<NSString *> *STExplained;  // debug log: what each row looked like, once per row state
+static NSMutableDictionary<NSString *, NSDate *> *STGreyed;  // tab ID -> when its Pin as Tab was last greyed out
 
 void STShareRow(NSView *row, NSWindow *window, int tries);
 BOOL STIsClosing(NSString *tabID);
@@ -55,10 +56,14 @@ void STShareRow(NSView *row, NSWindow *window, int tries) {
     if (!tabID || !STActive() || STLifecycleBusy() || [STPinning containsObject:tabID] || [STNoPin containsObject:tabID] ||
         [STSharedRegistry() containsTabID:tabID])
         return;
+    if (STGreyed[tabID] && -[STGreyed[tabID] timeIntervalSinceNow] < 3) return;  // a New Tab page: ask again later
     __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
     NSMenuItem *pin = STShownItem(menu, STPinTitle);
     if (!pin) {
-        if (STMenuHasTitle(menu, STPinTitle)) return;  // greyed out while the page loads: try again on a later event
+        if (STMenuHasTitle(menu, STPinTitle)) {  // greyed out while the page loads: try again on a later event
+            STGreyed[tabID] = [NSDate date];
+            return;
+        }
         // No Pin as Tab at all (an internal page, say): leave this tab normal. Three different tabs like that with no
         // successful pin in between means Dia renamed the item: Shared Tabs stops acting until one works again.
         [STNoPin addObject:tabID];
@@ -71,6 +76,7 @@ void STShareRow(NSView *row, NSWindow *window, int tries) {
         return;
     }
     [STMissing removeAllObjects];
+    [STGreyed removeObjectForKey:tabID];
     [STPinning addObject:tabID];
     STNoteOwnPin(STKeyOfView(row));  // the line keeps it on the shared side whatever window is in front
     [pin.menu performActionForItemAtIndex:[pin.menu indexOfItem:pin]];
@@ -179,6 +185,7 @@ void STInstallNewTabs(void) {
     STMissing = [NSMutableSet set];
     STNoted = [NSMutableDictionary dictionary];
     STExplained = [NSMutableSet set];
+    STGreyed = [NSMutableDictionary dictionary];
     DPHook(DPDiaWebContents, @selector(setVisibility:), (IMP)STPage_setVisibility);
     DPOnLaunch(^{
         DPHook(DPDiaTabView, @selector(viewDidMoveToWindow), (IMP)STRow_viewDidMoveToWindow);
