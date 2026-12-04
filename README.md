@@ -24,6 +24,10 @@ Shared tabs behave like normal tabs:
 - [DiaTweaks](https://github.com/JaceThings/DiaTweaks), 1.2.1 or newer.
 - Apple's developer tools, to build local tweaks: `xcode-select --install`
 
+## Works with other tweaks
+
+Tested with these DiaTweaks tweaks on at the same time: Hide Toolbar, Sidebar Grain, Narrower Sidebar, Translucent Sidebar, Tidy Tabs, Open New Tabs Next to Current, Close Button on Pinned Tabs, Unload Tabs, Compact Tab Rows, Collapse Pinned Tabs, Compact Sidebar Header and Minus Button on Open Pinned Tabs. If something misbehaves when Shared Tabs is combined with another tweak, please [open an issue](../../issues).
+
 ## Install
 
 1. Download `SharedTabs.zip` from the [latest release](../../releases/latest).
@@ -80,6 +84,10 @@ Turn it off again with `-bool NO`.
 - `zsh tests/run_tests.sh` runs the unit tests for the pure rules (registry, cleanup, the line).
 - `zsh scripts/install.sh` copies the tweak into DiaTweaks' local folder and builds it.
 - `docs/dev/` has the design notes and what was learnt about Dia's internals.
+
+## About
+
+Shared tabs were one of the Arc features I relied on most, and the one I missed most in Dia, so I made this. I'm not a developer: I built it with Claude, and tested every step myself in Dia. If you have ideas for improvements, or something you'd like to see changed, please [open an issue](../../issues). I'm happy to include them.
 
 ## License
 
