@@ -1,6 +1,6 @@
 # Shared Tabs
 
-A [DiaTweaks](https://github.com/JaceThings/DiaTweaks) local tweak for the Dia browser. Every tab shows in every Dia window, the way pinned tabs do: one live page that moves to the window you click it in, without reloading. A playing video keeps playing.
+A [DiaTweaks](https://github.com/JaceThings/DiaTweaks) local tweak that brings back one of Arc's best features to Dia: every tab shows in every window. In Arc, all your windows shared the same tabs; Dia only does that for pinned tabs. With Shared Tabs, every tab is one live page that moves to the window you click it in, without reloading. A playing video keeps playing.
 
 ## How it works
 
