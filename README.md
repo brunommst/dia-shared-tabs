@@ -67,6 +67,7 @@ Removing it while it's on leaves every shared tab pinned.
 - **Tab groups:** a normal group stays a normal group, so its tabs aren't shared. To share a group, make it a pinned folder below the line.
 - **New tabs** go at the end of the shared tabs. Dia can't place a pinned tab anywhere else.
 - **Tabs at the top:** shared tabs get Dia's narrower pinned-tab width.
+- **Collapse Pinned Tabs:** both tweaks move the same sidebar rows, so while Collapse Pinned Tabs is on, Shared Tabs draws no line in the sidebar. Sharing keeps working.
 
 ## Debugging
 

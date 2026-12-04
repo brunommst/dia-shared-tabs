@@ -101,12 +101,12 @@ static void STLayout_prepare(NSCollectionViewLayout *self, SEL _cmd) {
         STLog(@"line in %@ above item %ld: %@", list.window.title, (long)plan.lineItem, [names componentsJoinedByString:@" "]);
     }
     DPSet(self, &STPlanKey, plan);
-    STApply(self, plan);
+    STApply(self, STSidebarLineDrawn() ? plan : nil);  // the plan still answers which rows are shared
 }
 
 // Dia sometimes rebuilds its cache without prepareLayout: if the first pinned object lost our frame, apply again.
 static NSArray *STLayout_elements(NSCollectionViewLayout *self, SEL _cmd, NSRect rect) {
-    STPlan *plan = DPGet(self, &STPlanKey);
+    STPlan *plan = STSidebarLineDrawn() ? DPGet(self, &STPlanKey) : nil;
     if (plan) {
         NSCollectionViewLayoutAttributes *probe = STCached(self, plan.lineItem, plan.section);
         NSArray *entry = probe ? [STLedger(self) objectForKey:probe] : nil;
@@ -175,4 +175,11 @@ void STHookLineLayout(void) {
     Class layout = objc_getClass(DPDiaTabListLayout);
     DPHookClass(layout, @selector(prepareLayout), (IMP)STLayout_prepare);
     DPHookClass(layout, @selector(layoutAttributesForElementsInRect:), (IMP)STLayout_elements);
+}
+
+// Collapse Pinned Tabs moves the same sidebar rows. While it's on, Shared Tabs leaves the rows to it and draws no line or
+// gap there; sharing, closing and the rest carry on.
+BOOL STSidebarLineDrawn(void) {
+    DPPatch *collapse = DPPatchNamed(@"collapsePinned");
+    return !(collapse && collapse->on);
 }

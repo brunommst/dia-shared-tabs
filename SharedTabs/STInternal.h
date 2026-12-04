@@ -59,6 +59,7 @@ void STLayoutForget(NSCollectionViewLayout *layout);
 STPlan *_Nullable STPlanOfList(NSCollectionView *_Nullable list);
 NSString *_Nullable STRootOfRow(NSView *row, STPlan *_Nullable *_Nullable planOut);
 void STHookLineLayout(void);
+BOOL STSidebarLineDrawn(void);  // NO while Collapse Pinned Tabs owns the sidebar rows
 BOOL STRowIsShared(NSView *row);
 int STRowSharedState(NSView *row);  // 1 below the line, 0 above it, -1 unknown
 void STScheduleDividerUpdate(void);

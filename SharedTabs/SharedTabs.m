@@ -34,7 +34,8 @@ static NSString *STVerifySharedTabs(DPPatch *patch) {
     }
     BOOL rows = NO, pinItems = NO;
     for (NSWindow *window in STBrowserWindows()) {
-        if (STSharedRootKeys(window).count && !STShowsLine(window)) return [NSString stringWithFormat:@"no line in %@", window.title];
+        BOOL drawn = STListIn(window) ? STSidebarLineDrawn() : YES;
+        if (drawn && STSharedRootKeys(window).count && !STShowsLine(window)) return [NSString stringWithFormat:@"no line in %@", window.title];
         for (NSView *row in STRowsIn(window)) {
             rows = YES;
             __attribute__((objc_precise_lifetime)) NSMenu *menu = pinItems ? nil : STInternalMenu(row);
