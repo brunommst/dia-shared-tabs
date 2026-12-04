@@ -9,6 +9,7 @@ static NSMutableSet<NSString *> *STPinning;  // tab IDs with a pin in flight
 static NSMutableSet<NSString *> *STNoPin;    // tab IDs whose menu has no Pin as Tab at all: left normal this launch
 static NSMutableSet<NSString *> *STMissing;  // such tabs since the last successful pin (3 = Dia probably renamed it)
 static NSMutableDictionary<NSString *, NSArray *> *STNoted;  // tab ID -> @[date, window ID] last written as selected
+static NSMutableSet<NSString *> *STExplained;  // debug log: what each row looked like, once per row state
 
 void STShareRow(NSView *row, NSWindow *window, int tries);
 BOOL STIsClosing(NSString *tabID);
@@ -93,10 +94,18 @@ static void STSweep(void) {
     if (!STActive() || STLifecycleBusy()) return;
     STRegistry *registry = STSharedRegistry();
     NSUInteger changes = 0;
+    BOOL explain = [DPSettingsDefaults() boolForKey:@"sharedTabsDebug"];
     STBeginSweepCache();
     for (NSWindow *window in STBrowserWindows()) {
         for (NSView *row in STRowsIn(window)) {
             NSString *tabID = STTabIDForRow(row);
+            // Debug log only: how Shared Tabs reads each row, so a Dia update that changes one of these shows up.
+            NSString *seen = !explain ? nil : [NSString stringWithFormat:@"id=%@ pinned=%d group=%d key=%@", tabID ?: @"none",
+                                                         STPinnedStateOfRow(row), STRowGroupState(row), STKeyOfView(row) ?: @"none"];
+            if (seen && ![STExplained containsObject:seen]) {
+                [STExplained addObject:seen];
+                STLog(@"row in %@: %@", window.title, seen);
+            }
             if (!tabID || [STPinning containsObject:tabID] || STIsClosing(tabID)) continue;
             int state = STPinnedStateOfRow(row);
             BOOL registered = [registry containsTabID:tabID];
@@ -169,6 +178,7 @@ void STInstallNewTabs(void) {
     STNoPin = [NSMutableSet set];
     STMissing = [NSMutableSet set];
     STNoted = [NSMutableDictionary dictionary];
+    STExplained = [NSMutableSet set];
     DPHook(DPDiaWebContents, @selector(setVisibility:), (IMP)STPage_setVisibility);
     DPOnLaunch(^{
         DPHook(DPDiaTabView, @selector(viewDidMoveToWindow), (IMP)STRow_viewDidMoveToWindow);
