@@ -57,6 +57,7 @@ Removing it while it's on leaves every shared tab pinned.
 
 - **Shared tabs are pinned tabs.** If Dia syncs your pinned tabs to another Mac, your shared tabs go there too.
 - **Two Macs with Shared Tabs:** cleanup only knows which tabs you opened on its own Mac, so one Mac can close a tab you use on the other. Keep Clean Tabs off on one of them.
+- **Switching on** shares every tab that's already open, in every window, straight away. The pinned tabs you already have stay yours, above the line. Tabs inside a normal group stay where they are.
 - **Switching off** turns every shared tab back into a normal tab, in the window where you last used it. Nothing is closed.
 - **Pausing DiaTweaks** leaves your shared tabs pinned.
 - **Tab groups:** a normal group stays a normal group, so its tabs aren't shared. To share a group, make it a pinned folder below the line.
