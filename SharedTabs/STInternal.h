@@ -54,6 +54,9 @@ CGFloat STLineMidY(NSCollectionView *list);
 void STApply(NSCollectionViewLayout *layout, STPlan *_Nullable plan);
 BOOL STLayoutShifted(NSCollectionViewLayout *layout);  // Shared Tabs has moved this layout's items
 void STLayoutForget(NSCollectionViewLayout *layout);
+STPlan *_Nullable STPlanOfList(NSCollectionView *_Nullable list);
+NSString *_Nullable STRootOfRow(NSView *row, STPlan *_Nullable *_Nullable planOut);
+void STHookLineLayout(void);
 BOOL STRowIsShared(NSView *row);
 int STRowSharedState(NSView *row);  // 1 below the line, 0 above it, -1 unknown
 void STScheduleDividerUpdate(void);
@@ -71,9 +74,18 @@ NSString *_Nullable STSweepCachedText(NSView *_Nullable owner);
 void STSweepCacheText(NSView *_Nullable owner, NSString *_Nullable text);
 
 // Tabs at the top (STStripData.m, STStripLine.m).
+@interface STTopPlan : NSObject
+@property (nonatomic, copy) NSArray<NSString *> *roots;
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *rootOf;
+@property (nonatomic, copy) NSSet<NSString *> *sharedRoots;
+@end
+STTopPlan *_Nullable STStripPlan(NSView *_Nullable strip);
+NSView *_Nullable STViewInStrip(NSView *_Nullable strip, NSString *key);
+NSView *_Nullable STPinnedSeparator(NSView *strip);
 NSView *_Nullable STStripOf(NSView *_Nullable view);
 NSView *_Nullable STStripIn(NSWindow *window);
-NSString *_Nullable STStripOutline(NSView *_Nullable strip);
+NSString *_Nullable STStripOutline(NSView *_Nullable strip);  // fresh, or once per sweep
+NSString *_Nullable STReadOutline(NSView *strip);           // always fresh
 NSString *_Nullable STStripKeyOfView(NSView *view);
 NSView *_Nullable STStripViewForKey(NSWindow *window, NSString *key);
 int STStripPinnedState(NSView *row);
@@ -84,16 +96,32 @@ NSArray<NSString *> *STStripPinnedRoots(NSWindow *window);
 NSArray<NSString *> *STStripNormalRoots(NSWindow *window);
 void STScheduleStripUpdate(void);
 
-// Sharing and the sweep (STNewTabs.m), closing (STClose.m).
+// Sharing one tab (STShare.m), the sweep (STSweep.m), closing (STClose.m).
 void STShareRow(NSView *row, NSWindow *window, int tries);
+BOOL STIsPinning(NSString *tabID);
+void STRecheckHealth(NSWindow *window);
+void STInstallShare(void);
 void STScheduleSweep(void);
 BOOL STIsClosing(NSString *tabID);
 BOOL STCloseShared(NSView *row);
 
-// Switching, groups, unsharing, cleanup (STLifecycle.m).
+// Groups and kept-normal tabs (STGroups.m).
+BOOL STKeptNormal(NSView *row);
+NSMutableOrderedSet<NSString *> *STKeptSet(void);
+void STSaveKept(void);
+void STShareNormalGroups(NSWindow *window);
+void STForgetGroups(void);
+void STInstallGroups(void);
+NSMenuItem *_Nullable STTopItem(NSMenu *_Nullable menu, BOOL (^match)(NSString *title));
+NSString *STTitles(NSMenu *_Nullable menu);
+BOOL STIsGroupUnpin(NSString *title);
+NSMenu *_Nullable STGroupMenu(NSView *header);
+BOOL STRun(NSMenuItem *_Nullable item);
+
+// Switching on and off, Unshare All (STUnshare.m); cleanup (STCleanup.m).
 void STLifecycleSwitched(BOOL on);
 BOOL STLifecycleBusy(void);
-BOOL STKeptNormal(NSView *row);
-void STShareNormalGroups(NSWindow *window);
+NSWindow *_Nullable STFrontWindow(void);
+void STInstallUnshare(void);
 
 NS_ASSUME_NONNULL_END

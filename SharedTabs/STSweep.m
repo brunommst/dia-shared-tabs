@@ -1,86 +1,10 @@
-// Task 4: every normal tab becomes a shared tab.
-// Event-driven: a page changing visibility, a sidebar row appearing, or a window becoming key schedules one sweep.
-// A sweep reads cheap row state; it builds a context menu only for a row it is about to pin.
+// Every normal tab becomes a shared tab. Event-driven: a page changing visibility, a sidebar row appearing, or a window
+// becoming key schedules one sweep. A sweep reads cheap row state; it builds a context menu only for a row it pins.
 #import "STDia.h"
 #import "STLog.h"
-
 static BOOL STSweepPending;
-static NSMutableSet<NSString *> *STPinning;  // tab IDs with a pin in flight
-static NSMutableSet<NSString *> *STNoPin;    // tab IDs whose menu has no Pin as Tab at all: left normal this launch
-static NSMutableSet<NSString *> *STMissing;  // such tabs since the last successful pin (3 = Dia probably renamed it)
 static NSMutableDictionary<NSString *, NSArray *> *STNoted;  // tab ID -> @[date, window ID] last written as selected
 static NSMutableSet<NSString *> *STExplained;  // debug log: what each row looked like, once per row state
-static NSMutableDictionary<NSString *, NSDate *> *STGreyed;  // tab ID -> when its Pin as Tab was last greyed out
-
-
-static void STFinishShare(NSString *tabID, int tries) {
-    NSView *row = nil;
-    for (NSWindow *window in STBrowserWindows())
-        if ((row = STRowForTabID(window, tabID))) break;
-    if (row && STPinnedStateOfRow(row) == 1) {
-        BOOL replaced = STRunMenuItem(row, STReplaceTitle);
-        [STSharedRegistry() addTabID:tabID at:[NSDate date]];
-        [STPinning removeObject:tabID];
-        STLog(@"shared %@ (replaced pinned URL: %d)", tabID, replaced);
-        return;
-    }
-    if (tries <= 0) {
-        [STPinning removeObject:tabID];
-        STLog(@"gave up waiting for %@ to show as pinned; it stays a normal tab", tabID);
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ STFinishShare(tabID, tries - 1); });
-}
-
-static BOOL STMenuHasTitle(NSMenu *menu, NSString *title) {
-    for (NSMenuItem *item in menu.itemArray)
-        if ([item.title caseInsensitiveCompare:title] == NSOrderedSame || (item.submenu && STMenuHasTitle(item.submenu, title))) return YES;
-    return NO;
-}
-
-void STShareRow(NSView *row, NSWindow *window, int tries) {
-    NSString *tabID = STTabIDForRow(row);
-    if (!tabID || !STActive() || STLifecycleBusy() || [STPinning containsObject:tabID] || [STNoPin containsObject:tabID] ||
-        [STSharedRegistry() containsTabID:tabID])
-        return;
-    if (STGreyed[tabID] && -[STGreyed[tabID] timeIntervalSinceNow] < 3) return;  // a New Tab page: ask again later
-    __attribute__((objc_precise_lifetime)) NSMenu *menu = STInternalMenu(row);
-    NSMenuItem *pin = STShownItem(menu, STPinTitle);
-    if (!pin) {
-        if (STMenuHasTitle(menu, STPinTitle)) {  // greyed out while the page loads: try again on a later event
-            STGreyed[tabID] = [NSDate date];
-            return;
-        }
-        // No Pin as Tab at all (an internal page, say): leave this tab normal. Three different tabs like that with no
-        // successful pin in between means Dia renamed the item: Shared Tabs stops acting until one works again.
-        [STNoPin addObject:tabID];
-        [STMissing addObject:tabID];
-        STLog(@"Pin as Tab missing for %@; it stays a normal tab", tabID);
-        if (STMissing.count >= 3 && STDiaHealthy()) {
-            STSetDiaHealthy(NO);
-            STLog(@"Pin as Tab missing on 3 tabs in a row: Shared Tabs pauses until Dia's menu has it again");
-        }
-        return;
-    }
-    [STMissing removeAllObjects];
-    [STGreyed removeObjectForKey:tabID];
-    [STPinning addObject:tabID];
-    STNoteOwnPin(STKeyOfView(row));  // the line keeps it on the shared side whatever window is in front
-    [pin.menu performActionForItemAtIndex:[pin.menu indexOfItem:pin]];
-    STFinishShare(tabID, tries);
-}
-
-// While paused for a missing Pin as Tab: the window's selected tab shows Dia's pin items again, so act again.
-static void STRecheckHealth(NSWindow *window) {
-    if (STDiaHealthy() || !DPSharedTabs.on || !STIsNormalBrowserWindow(window)) return;
-    NSView *row = STSelectedRow(window);
-    __attribute__((objc_precise_lifetime)) NSMenu *menu = row ? STInternalMenu(row) : nil;
-    if (!STShownItem(menu, STPinTitle) && !STShownItem(menu, STUnpinTitle)) return;
-    [STMissing removeAllObjects];
-    STSetDiaHealthy(YES);
-    STLog(@"Dia's pin items are back: Shared Tabs acts again");
-    STScheduleSweep();
-}
 
 static void STSweep(void) {
     STSweepPending = NO;
@@ -99,7 +23,7 @@ static void STSweep(void) {
                 [STExplained addObject:seen];
                 STLog(@"row in %@: %@", window.title, seen);
             }
-            if (!tabID || [STPinning containsObject:tabID] || STIsClosing(tabID)) continue;
+            if (!tabID || STIsPinning(tabID) || STIsClosing(tabID)) continue;
             int state = STPinnedStateOfRow(row);
             BOOL registered = [registry containsTabID:tabID];
             if (state == 0 && registered) {
@@ -167,12 +91,9 @@ static void STRow_viewDidMoveToWindow(NSView *self, SEL _cmd) {
 }
 
 void STInstallNewTabs(void) {
-    STPinning = [NSMutableSet set];
-    STNoPin = [NSMutableSet set];
-    STMissing = [NSMutableSet set];
+    STInstallShare();
     STNoted = [NSMutableDictionary dictionary];
     STExplained = [NSMutableSet set];
-    STGreyed = [NSMutableDictionary dictionary];
     DPHook(DPDiaWebContents, @selector(setVisibility:), (IMP)STPage_setVisibility);
     DPOnLaunch(^{
         DPHook(DPDiaTabView, @selector(viewDidMoveToWindow), (IMP)STRow_viewDidMoveToWindow);

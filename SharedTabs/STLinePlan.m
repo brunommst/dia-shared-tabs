@@ -125,7 +125,7 @@ static NSArray *STLayout_elements(NSCollectionViewLayout *self, SEL _cmd, NSRect
 #pragma mark - Questions from other parts of Shared Tabs
 
 
-static NSString *STRootOfRow(NSView *row, STPlan **planOut) {
+NSString *STRootOfRow(NSView *row, STPlan **planOut) {
     NSCollectionView *list = STListOf(row);
     STPlan *plan = list ? DPGet(list.collectionViewLayout, &STPlanKey) : nil;
     id impl = list ? STImpl(list) : nil;
@@ -169,47 +169,10 @@ void STScheduleDividerUpdate(void) {
     });
 }
 
+STPlan *STPlanOfList(NSCollectionView *list) { return list ? DPGet(list.collectionViewLayout, &STPlanKey) : nil; }
 
-// First run only: roots above the first row Shared Tabs pinned are real; that row's root and everything after are shared.
-static void STSeedFromCells(void) {
-    if ([DPSettingsDefaults() boolForKey:@"sharedTabs.seeded"]) return;
-    
-    for (NSView *view in DPFindViews(DPDiaTabListCollection)) {
-        NSCollectionView *list = (NSCollectionView *)view;
-        STPlan *plan = DPGet(list.collectionViewLayout, &STPlanKey);
-        if (!plan) continue;
-        NSUInteger firstShared = NSNotFound;
-        for (NSView *row in STRowsIn(list.window)) {
-            if (![STSharedRegistry() containsTabID:STTabIDForRow(row) ?: @""]) continue;
-            NSString *root = STRootOfRow(row, NULL);
-            NSUInteger at = root ? [plan.roots indexOfObject:root] : NSNotFound;
-            if (at != NSNotFound) firstShared = MIN(firstShared, at);
-        }
-        if (firstShared == NSNotFound) continue;
-        for (NSUInteger i = firstShared; i < plan.roots.count; i++) [STRealRoots() removeObject:plan.roots[i]];
-        STLog(@"seeded %@: %lu real, %lu shared", list.window.title, (unsigned long)firstShared, (unsigned long)(plan.roots.count - firstShared));
-    }
-    STSaveRootSets();
-    [DPSettingsDefaults() setBool:YES forKey:@"sharedTabs.seeded"];
-    STScheduleDividerUpdate();
-}
-
-void STInstallLine(void) {
-    DPOnLaunch(^{
-        Class layout = objc_getClass(DPDiaTabListLayout);
-        DPHookClass(layout, @selector(prepareLayout), (IMP)STLayout_prepare);
-        DPHookClass(layout, @selector(layoutAttributesForElementsInRect:), (IMP)STLayout_elements);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ STSeedFromCells(); });
-    });
-    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
-        STSetPressedRoot(nil);
-        NSView *hit = [event.window.contentView hitTest:[event.window.contentView convertPoint:event.locationInWindow fromView:nil]];
-        NSCollectionView *list = hit ? STListOf(hit) : nil;
-        STPlan *plan = list ? DPGet(list.collectionViewLayout, &STPlanKey) : nil;
-        id impl = list ? STImpl(list) : nil;
-        NSIndexPath *path = plan && impl ? [list indexPathForItemAtPoint:[list convertPoint:event.locationInWindow fromView:nil]] : nil;
-        NSString *key = path && path.section == plan.section ? STItemKey(impl, path) : nil;
-        STSetPressedRoot(key ? (plan.rootOf[key] ?: key) : (hit && !list ? STStripRootAt(hit) : nil));
-        return event;
-    }];
+void STHookLineLayout(void) {
+    Class layout = objc_getClass(DPDiaTabListLayout);
+    DPHookClass(layout, @selector(prepareLayout), (IMP)STLayout_prepare);
+    DPHookClass(layout, @selector(layoutAttributesForElementsInRect:), (IMP)STLayout_elements);
 }

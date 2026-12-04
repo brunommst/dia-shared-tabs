@@ -62,16 +62,6 @@ NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly) {
 }
 
 // The sidebar row (tab key) or group header (group key) for a key. With scroll, an off-screen item is scrolled into view.
-static NSString *STClassTree(NSView *view, int depth) {
-    NSMutableArray *parts = [NSMutableArray arrayWithObject:NSStringFromClass(view.class)];
-    if (depth > 0)
-        for (NSView *sub in view.subviews) [parts addObject:STClassTree(sub, depth - 1)];
-    return parts.count == 1 ? parts[0] : [NSString stringWithFormat:@"%@[%@]", parts[0], [[parts subarrayWithRange:NSMakeRange(1, parts.count - 1)] componentsJoinedByString:@" "]];
-}
-
-static NSMutableSet<NSString *> *STLookupLogged;  // keys whose failed lookup was logged
-
-// The sidebar row (tab key) or group header (group key) for a key. With scroll, an off-screen item is scrolled into view.
 NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     NSCollectionView *list = STListIn(window);
     if (!list) return key ? STStripViewForKey(window, key) : nil;
@@ -102,20 +92,9 @@ NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     if (!view && item) view = DPFindView(item.view, matches);
     if (view) return view;
     // Fallback: any matching view on screen in this list whose item carries the key.
-    NSMutableArray *seen = [NSMutableArray array];
     NSArray *candidates = group ? [DPFindViews(cls) arrayByAddingObjectsFromArray:DPFindViews(DPDiaTabGroupCell)] : DPFindViews(cls);
-    for (NSView *candidate in candidates) {
-        if (candidate.window != window || STListOf(candidate) != list) continue;
-        NSString *candidateKey = STKeyOfView(candidate);
-        if ([candidateKey isEqualToString:key]) return candidate;
-        [seen addObject:candidateKey ?: @"(no item)"];
-    }
-    if (![STLookupLogged containsObject:key]) {
-        if (!STLookupLogged) STLookupLogged = [NSMutableSet set];
-        [STLookupLogged addObject:key];
-        STLog(@"lookup %@ failed: path %@, item %@, item view %@; %s views here: %@", key, found, item ? @"yes" : @"no",
-              item ? STClassTree(item.view, 3) : @"-", cls, seen);
-    }
+    for (NSView *candidate in candidates)
+        if (candidate.window == window && STListOf(candidate) == list && [STKeyOfView(candidate) isEqualToString:key]) return candidate;
     return nil;
 }
 
