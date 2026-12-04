@@ -1,4 +1,4 @@
-// Cleanup follows Dia's Clean Tabs setting: shared tabs not selected for that long close, through Dia, so they land in
+// Cleanup follows Dia's Clean Tabs setting: tabs this Mac shared and has not selected for that long close, through Dia, so they land in
 // recently closed. At most once an hour, at most 20 closes a run, never a tab showing in a window, never a real pinned tab.
 #import "STDia.h"
 #import "STLog.h"
@@ -47,7 +47,7 @@ static void STRunCleanupIfDue(void) {
     NSTimeInterval threshold = STDiaThreshold(&raw);
     if (threshold < 0) return;
     [DPSettingsDefaults() setObject:now forKey:STLastCleanupKey];
-    NSMutableArray<NSString *> *due = [[STSharedRegistry() tabIDsInactiveSince:[now dateByAddingTimeInterval:-threshold]] mutableCopy];
+    NSMutableArray<NSString *> *due = [[STSharedRegistry() tabIDsSharedHereInactiveSince:[now dateByAddingTimeInterval:-threshold]] mutableCopy];
     for (NSWindow *window in STBrowserWindows()) {  // never the tab someone is looking at
         NSString *selected = STTabIDForRow(STSelectedRow(window));
         if (selected && [due containsObject:selected]) {

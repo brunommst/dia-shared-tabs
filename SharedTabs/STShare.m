@@ -16,7 +16,7 @@ static void STFinishShare(NSString *tabID, int tries) {
         if ((row = STRowForTabID(window, tabID))) break;
     if (row && STPinnedStateOfRow(row) == 1) {
         BOOL replaced = STRunMenuItem(row, STReplaceTitle);
-        [STSharedRegistry() addTabID:tabID at:[NSDate date]];
+        [STSharedRegistry() addTabID:tabID at:[NSDate date] sharedHere:YES];
         [STPinning removeObject:tabID];
         STLog(@"shared %@ (replaced pinned URL: %d)", tabID, replaced);
         return;

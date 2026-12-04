@@ -61,3 +61,16 @@ ST_TEST(testUnknownIDsAreSafe) {
     ST_ASSERT(![registry containsTabID:@"Z"]);
     ST_ASSERT_EQ([registry allTabIDs], @[]);
 }
+
+// Two Macs: cleanup only closes tabs this Mac shared itself, never ones that arrived by sync.
+ST_TEST(testCleanupOnlyTabsSharedHere) {
+    NSUserDefaults *defaults = STFreshDefaults();
+    STRegistry *registry = [[STRegistry alloc] initWithDefaults:defaults key:@"k"];
+    [registry addTabID:@"Mine" at:STDay(0) sharedHere:YES];
+    [registry addTabID:@"Synced" at:STDay(0) sharedHere:NO];
+    [registry addTabID:@"Old" at:STDay(0)];  // entries from before this rule count as not shared here
+    ST_ASSERT_EQ([registry tabIDsSharedHereInactiveSince:STDay(7)], @[ @"Mine" ]);
+    STRegistry *reloaded = [[STRegistry alloc] initWithDefaults:defaults key:@"k"];
+    ST_ASSERT_EQ([reloaded tabIDsSharedHereInactiveSince:STDay(7)], @[ @"Mine" ]);
+    ST_ASSERT_EQ_NUM([reloaded tabIDsInactiveSince:STDay(7)].count, 3);
+}

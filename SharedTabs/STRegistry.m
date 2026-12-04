@@ -3,6 +3,7 @@
 static NSString *const STAdded = @"added";
 static NSString *const STSelected = @"selected";
 static NSString *const STWindow = @"window";
+static NSString *const STHere = @"sharedHere";
 
 @implementation STRegistry {
     NSUserDefaults *_defaults;
@@ -29,7 +30,11 @@ static NSString *const STWindow = @"window";
 }
 
 - (void)addTabID:(NSString *)tabID at:(NSDate *)date {
-    _entries[tabID] = [@{STAdded : date} mutableCopy];
+    [self addTabID:tabID at:date sharedHere:NO];
+}
+
+- (void)addTabID:(NSString *)tabID at:(NSDate *)date sharedHere:(BOOL)sharedHere {
+    _entries[tabID] = [@{STAdded : date, STHere : @(sharedHere)} mutableCopy];
     [self save];
 }
 
@@ -69,6 +74,13 @@ static NSString *const STWindow = @"window";
         if ([last compare:cutoff] == NSOrderedAscending) [inactive addObject:tabID];
     }
     return inactive;
+}
+
+- (NSArray<NSString *> *)tabIDsSharedHereInactiveSince:(NSDate *)cutoff {
+    NSMutableArray<NSString *> *mine = [NSMutableArray array];
+    for (NSString *tabID in [self tabIDsInactiveSince:cutoff])
+        if ([_entries[tabID][STHere] boolValue]) [mine addObject:tabID];
+    return mine;
 }
 
 @end
