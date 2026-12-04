@@ -8,7 +8,6 @@ void STInstallLine(void);
 void STInstallQuirks(void);
 void STInstallOverlay(void);
 void STInstallLifecycle(void);
-void STInstallProbe(void);
 void STInstallMiddleClick(void);
 void STInstallStrip(void);
 void STLifecycleSwitched(BOOL on);
@@ -23,7 +22,6 @@ static void STInstallSharedTabs(void) {
     STInstallQuirks();
     STInstallOverlay();
     STInstallLifecycle();
-    STInstallProbe();
     STInstallMiddleClick();
     STInstallStrip();
     DPOnLaunch(^{
