@@ -30,7 +30,7 @@ static NSRect STBaseFrame(NSMapTable *ledger, NSView *view) {
 static NSView *STTopLine(NSView *strip, BOOL create) {
     NSView *line = DPGet(strip, &STTopLineKey);
     if (!line && create) {
-        line = [[NSView alloc] initWithFrame:NSZeroRect];
+        line = [[STDividerView alloc] initWithFrame:NSZeroRect];
         line.wantsLayer = YES;
         line.layer.cornerRadius = STTopLineWidth / 2;
         DPSet(strip, &STTopLineKey, line);

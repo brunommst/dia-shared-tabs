@@ -37,6 +37,8 @@ NSCollectionView *_Nullable STListOf(NSView *view);
 NSCollectionView *_Nullable STListIn(NSWindow *window);
 
 // The sidebar's plan and drawing (STLinePlan.m, STLineDraw.m).
+@interface STDividerView : NSView  // the line, in the sidebar and in the top bar
+@end
 @interface STPlan : NSObject
 @property (nonatomic) NSInteger section, lineItem, separatorItem;  // lineItem: flat index the line sits above
 @property (nonatomic, copy) NSArray<NSString *> *roots;            // root keys in order

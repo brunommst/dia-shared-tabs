@@ -8,6 +8,9 @@
 
 static char STLedgerKey, STHeightKey, STLineKey, STHiddenKey;
 
+@implementation STDividerView
+@end
+
 typedef NSCollectionViewLayoutAttributes *(*STItemIMP)(id, SEL, NSIndexPath *);
 
 NSCollectionViewLayoutAttributes *STCached(NSCollectionViewLayout *layout, NSInteger item, NSInteger section) {
@@ -33,7 +36,7 @@ NSRect STDiaFrame(NSCollectionViewLayout *layout, NSCollectionViewLayoutAttribut
 NSView *STLineView(NSCollectionView *list, BOOL create) {
     NSView *line = DPGet(list, &STLineKey);
     if (!line && create) {
-        line = [[NSView alloc] initWithFrame:NSZeroRect];
+        line = [[STDividerView alloc] initWithFrame:NSZeroRect];
         line.wantsLayer = YES;
         DPSet(list, &STLineKey, line);
     }

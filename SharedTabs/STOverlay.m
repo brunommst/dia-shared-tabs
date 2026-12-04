@@ -1,7 +1,7 @@
-// Task 8: Dia's still picture of a page that is live in another window says so, and a click brings the page back.
+// Dia's still picture of a page that is live in another window says so.
 // When a window shows a tab whose page has moved to another window, Dia puts a still picture of the page where the page
-// was (ContentPane.ContentPanePlaceholderViewController). Shared Tabs lays a small label on that picture and makes the
-// whole picture clickable: a click moves the live page back to this window.
+// was (ContentPane.ContentPanePlaceholderViewController). Shared Tabs lays a small label on it. Dia itself moves the
+// live page back as soon as that window is used, so the label only explains what the picture is.
 #import "STDia.h"
 #import "STLog.h"
 

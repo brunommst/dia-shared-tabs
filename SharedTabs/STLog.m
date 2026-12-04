@@ -7,9 +7,7 @@ void STLog(NSString *format, ...) {
     va_start(args, format);
     NSString *line = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
-    NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Claude/Projects/Dia Tweak/logs"];
-    [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *path = [folder stringByAppendingPathComponent:@"shared-tabs.log"];
+    NSString *path = DPAppSupport(@"DiaPatches/shared-tabs.log");  // next to DiaPatches.dylib
     NSData *data = [[NSString stringWithFormat:@"%@ %@\n", [NSDate date], line] dataUsingEncoding:NSUTF8StringEncoding];
     NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
     if (!file) {
