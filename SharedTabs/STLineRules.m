@@ -82,3 +82,35 @@ NSArray<NSString *> *STRootsToMakeReal(NSArray<NSString *> *roots, NSSet<NSStrin
         if (![real containsObject:roots[i]]) [add addObject:roots[i]];
     return add;
 }
+
+static NSRegularExpression *STAnyEntry(void) {
+    static NSRegularExpression *entry;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        entry = [NSRegularExpression regularExpressionWithPattern:
+            @"ID\\.(tab|group)\\(([0-9A-F-]{36})\\)\" = \"TabSurface\\.TabSurfaceIndexPath\\(sectionID: [^,]*SectionID\\.([A-Za-z]+), ancestorIndexInSection: (\\d+), groupAncestry: \\[([^\\]]*)\\]"
+            options:0 error:nil];
+    });
+    return entry;
+}
+
+NSString *STOutlineSectionOf(NSString *text, NSString *kind, NSString *uuid) {
+    if (!text.length) return nil;
+    for (NSTextCheckingResult *m in [STAnyEntry() matchesInString:text options:0 range:NSMakeRange(0, text.length)])
+        if ([[text substringWithRange:[m rangeAtIndex:1]] isEqualToString:kind] && [[text substringWithRange:[m rangeAtIndex:2]] isEqualToString:uuid])
+            return [text substringWithRange:[m rangeAtIndex:3]];
+    return nil;
+}
+
+NSArray<NSString *> *STOutlineRootsInSection(NSString *text, NSString *section) {
+    if (!text.length) return @[];
+    NSMutableDictionary<NSNumber *, NSString *> *byIndex = [NSMutableDictionary dictionary];
+    for (NSTextCheckingResult *m in [STAnyEntry() matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+        if (![[text substringWithRange:[m rangeAtIndex:3]] isEqualToString:section] || [m rangeAtIndex:5].length) continue;
+        NSString *key = [NSString stringWithFormat:@"%@:%@", [text substringWithRange:[m rangeAtIndex:1]], [text substringWithRange:[m rangeAtIndex:2]]];
+        byIndex[@([[text substringWithRange:[m rangeAtIndex:4]] integerValue])] = key;
+    }
+    NSMutableArray *ordered = [NSMutableArray array];
+    for (NSNumber *index in [byIndex.allKeys sortedArrayUsingSelector:@selector(compare:)]) [ordered addObject:byIndex[index]];
+    return ordered;
+}

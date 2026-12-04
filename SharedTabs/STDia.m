@@ -29,8 +29,8 @@ BOOL STIsNormalBrowserWindow(NSWindow *window) {
     id context = [browser respondsToSelector:@selector(context)] ? DPMsg(browser, @selector(context)) : nil;
     id contextID = [context respondsToSelector:@selector(id)] ? DPMsg(context, @selector(id)) : nil;
     if ([contextID respondsToSelector:@selector(isIncognito)] && DPMsgBool(contextID, @selector(isIncognito))) return NO;
-    // Little Dia and other chrome-less windows have no sidebar tab list.
-    return DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabList); }) != nil;
+    // Little Dia and other chrome-less windows have neither a sidebar tab list nor a top tab bar.
+    return DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabList) || DPIsKind(view, DPDiaTabStripTabs); }) != nil;
 }
 
 NSArray<NSWindow *> *STBrowserWindows(void) {
@@ -52,10 +52,13 @@ NSWindow *STWindowForID(NSString *windowID) {
     return nil;
 }
 
-// Recycled cells stay in the view tree, hidden.
+// Recycled cells stay in the view tree, hidden. A top bar counts up to the bar itself, so other spaces' bars (hidden)
+// drop out while a bar hidden with the toolbar stays in.
 static BOOL STRowShown(NSView *row) {
-    for (NSView *view = row; view && ![view isKindOfClass:NSCollectionView.class]; view = view.superview)
+    for (NSView *view = row; view && ![view isKindOfClass:NSCollectionView.class]; view = view.superview) {
         if (view.hidden) return NO;
+        if (DPIsKind(view, DPDiaTabStripTabs)) return YES;
+    }
     return YES;
 }
 

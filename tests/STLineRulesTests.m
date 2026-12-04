@@ -93,3 +93,18 @@ ST_TEST(testRootsToMakeReal) {
     ST_ASSERT_EQ(STRootsToMakeReal(@[ @"s1", @"s2" ], [NSSet set]), (@[]));
     ST_ASSERT_EQ(STRootsToMakeReal(@[], real), (@[]));
 }
+
+// The top bar reads the same outline: which section a tab is in, and one section's roots in order.
+ST_TEST(testOutlineSectionsForTopBar) {
+    NSString *text = [@[ @"{\n", STEntry(@"tab", A, @"pinned", 0, nil), STEntry(@"group", G, @"tabs", 1, nil),
+                         STEntry(@"tab", B, @"tabs", 0, nil), STEntry(@"tab", C, @"tabs", 0, G), @"}" ] componentsJoinedByString:@""];
+    ST_ASSERT_EQ(STOutlineSectionOf(text, @"tab", A), @"pinned");
+    ST_ASSERT_EQ(STOutlineSectionOf(text, @"tab", C), @"tabs");
+    ST_ASSERT_EQ(STOutlineSectionOf(text, @"group", G), @"tabs");
+    ST_ASSERT(STOutlineSectionOf(text, @"tab", G) == nil);
+    ST_ASSERT(STOutlineSectionOf(nil, @"tab", A) == nil);
+    NSArray *tabsRoots = @[ [@"tab:" stringByAppendingString:B], [@"group:" stringByAppendingString:G] ];
+    ST_ASSERT_EQ(STOutlineRootsInSection(text, @"tabs"), tabsRoots);
+    ST_ASSERT_EQ(STOutlineRootsInSection(text, @"pinned"), (@[ [@"tab:" stringByAppendingString:A] ]));
+    ST_ASSERT_EQ(STOutlineRootsInSection(text, @"favorites"), (@[]));
+}

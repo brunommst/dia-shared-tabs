@@ -157,23 +157,21 @@ static CGFloat STLineMidY(NSCollectionView *list) {
 
 static NSString *STPressedRoot;  // root under the last mouse-down, to break ties when two neighbours swap places
 
-// A root moved between two passes: give it the side it landed on.
-static void STDecideMove(NSString *moved, NSArray<NSString *> *roots, NSCollectionView *list, CGFloat lineY) {
+// A root moved between two passes: give it the side it landed on. pointerSide: 1 the pointer is on the real side of the
+// drawn line, 0 on the shared side, -1 not over the list.
+static void STDecideMove(NSString *moved, NSArray<NSString *> *roots, int (^pointerSide)(void)) {
     NSMutableSet *others = [STReal mutableCopy];
     [others removeObject:moved];  // its old status says nothing about where it is now
     STSide side = STSideByNeighbours(roots, moved, others);
-    NSString *why = side == STSideShared ? @"shared item above" : @"real item below";
+    NSString *why = side == STSideShared ? @"shared item before it" : @"real item after it";
     if (side == STSideAtLine) {
-        // Right at the line: the pointer says which side.
-        NSWindow *window = list.window;
-        NSPoint inList = [list convertPoint:[window convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
-        if (!NSPointInRect(inList, list.visibleRect) || isnan(lineY)) {
+        int pointer = pointerSide ? pointerSide() : -1;
+        if (pointer < 0) {
             STLog(@"move %@: at the line, pointer not over the list; unchanged", moved);
             return;
         }
-        BOOL above = list.isFlipped ? inList.y < lineY : inList.y > lineY;
-        side = above ? STSideReal : STSideShared;
-        why = above ? @"at the line, pointer above it" : @"at the line, pointer below it";
+        side = pointer ? STSideReal : STSideShared;
+        why = pointer ? @"at the line, pointer on the real side" : @"at the line, pointer on the shared side";
     }
     BOOL real = side == STSideReal, was = [STReal containsObject:moved];
     if (real) [STReal addObject:moved];
@@ -182,40 +180,29 @@ static void STDecideMove(NSString *moved, NSArray<NSString *> *roots, NSCollecti
     STLog(@"move %@ -> %@ (%@)", moved, real ? @"real" : @"shared", why);
 }
 
-static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list) {
-    id impl = STImpl(list);
-    if (!impl) return nil;
-    NSInteger section = STPinnedSection(list, impl);
-    if (section == NSNotFound) return nil;
-    NSArray<NSString *> *roots = nil;
-    NSDictionary *rootOf = STOutlineRoots(list, &roots);
-    if (!rootOf) return nil;
+// One pass over a list's roots (sidebar or top bar): first sight, drag decisions, forgotten roots, the safe side.
+// Decisions and the safe side are saved only in the window being used. Returns the shared roots.
+NSSet<NSString *> *STTrackRoots(NSArray<NSString *> *previous, NSArray<NSString *> *roots, BOOL inUse, int (^pointerSide)(void)) {
     STLoadSets();
-
-    // First sight of these roots (first run): everything above the first shared tab is real.
+    // First sight of these roots (first run): everything is real until seeded; tabs Shared Tabs itself pinned stay shared.
     BOOL seen = NO;
     for (NSString *root in roots) seen |= [STKnown containsObject:root];
     if (!seen && roots.count) {
-        // Safe side until the seed below runs with live cells; tabs Shared Tabs itself just pinned stay shared.
         for (NSString *root in roots)
             if (![STOwnPins containsObject:root]) [STReal addObject:root];
         [STKnown addObjectsFromArray:roots];
         STSaveSets();
         STLog(@"first sight of %lu roots: all real until seeded", (unsigned long)roots.count);
     }
-
     // A drag: the same roots in a new order. A root that appeared (a tab dragged out of a folder or in from the normal
-    // tabs, a folder ungrouped) is placed the same way; a brand-new pin lands at the bottom, below shared items.
-    // Decided once, in the window being used.
-    NSArray *previous = DPGet(layout, &STOrderKey);
-    BOOL inUse = list.window.isKeyWindow;
+    // tabs, a folder ungrouped) is placed the same way; a brand-new pin lands after the shared items.
     BOOL changed = NO;
     if (previous && inUse && ![previous isEqualToArray:roots]) {
         NSString *moved = STMovedRoot(previous, roots, STPressedRoot);
-        if (moved) STDecideMove(moved, roots, list, STLineMidY(list));
+        if (moved) STDecideMove(moved, roots, pointerSide);
         else
             for (NSString *root in roots)
-                if (![previous containsObject:root] && ![STOwnPins containsObject:root]) STDecideMove(root, roots, list, STLineMidY(list));
+                if (![previous containsObject:root] && ![STOwnPins containsObject:root]) STDecideMove(root, roots, pointerSide);
         // Roots gone from this list (unpinned, closed, moved into a folder) are forgotten, so the same tab pinned again
         // later starts fresh. Only when the lists overlap: a list showing other items altogether is not a removal.
         NSMutableSet *gone = [NSMutableSet setWithArray:previous];
@@ -226,23 +213,43 @@ static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list
             changed = YES;
         }
     }
-    DPSet(layout, &STOrderKey, roots);
     for (NSString *root in roots)
-        if (![STKnown containsObject:root]) { [STKnown addObject:root]; changed = YES; }
-    // Real roots stay one block at the top: anything not marked real but above a real root (a pin made while
-    // Shared Tabs was off, one synced from another Mac, a reorder nobody could attribute) counts as real. Saved only
-    // in the window being used, after its drag decisions; other windows just draw it that way meanwhile.
+        if (![STKnown containsObject:root]) {
+            [STKnown addObject:root];
+            changed = YES;
+        }
+    // Real roots stay one block first: anything not marked real but before a real root (a pin made while Shared Tabs
+    // was off, one synced from another Mac, a reorder nobody could attribute) counts as real.
     NSArray *promote = inUse ? STRootsToMakeReal(roots, STReal) : @[];
     if (promote.count) {
         [STReal addObjectsFromArray:promote];
         changed = YES;
-        STLog(@"%lu items above a real pinned item count as real: %@", (unsigned long)promote.count, promote);
+        STLog(@"%lu items before a real pinned item count as real: %@", (unsigned long)promote.count, promote);
     }
     if (changed) STSaveSets();
-
-    // The line goes right below the last real root; everything from there down is shared.
+    // The line goes right after the last real root; everything from there on is shared.
     NSUInteger firstShared = STSharedStartIndex(roots, STReal);
-    NSSet *shared = [NSSet setWithArray:[roots subarrayWithRange:NSMakeRange(firstShared, roots.count - firstShared)]];
+    return [NSSet setWithArray:[roots subarrayWithRange:NSMakeRange(firstShared, roots.count - firstShared)]];
+}
+
+NSUInteger STRealGeneration(void) { return STGeneration; }
+
+static STPlan *STMakePlan(NSCollectionViewLayout *layout, NSCollectionView *list) {
+    id impl = STImpl(list);
+    if (!impl) return nil;
+    NSInteger section = STPinnedSection(list, impl);
+    if (section == NSNotFound) return nil;
+    NSArray<NSString *> *roots = nil;
+    NSDictionary *rootOf = STOutlineRoots(list, &roots);
+    if (!rootOf) return nil;
+    NSArray *previous = DPGet(layout, &STOrderKey);
+    DPSet(layout, &STOrderKey, roots);
+    NSSet *shared = STTrackRoots(previous, roots, list.window.isKeyWindow, ^int {
+        CGFloat lineY = STLineMidY(list);
+        NSPoint inList = [list convertPoint:[list.window convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
+        if (!NSPointInRect(inList, list.visibleRect) || isnan(lineY)) return -1;
+        return (list.isFlipped ? inList.y < lineY : inList.y > lineY) ? 1 : 0;
+    });
 
     STPlan *plan = [STPlan new];
     plan.section = section;
@@ -428,7 +435,10 @@ static NSString *STRootOfRow(NSView *row, STPlan **planOut) {
 }
 
 // Below the line? Read outside layout, when cells are current.
+int STRowSharedState(NSView *row);
+
 BOOL STRowIsShared(NSView *row) {
+    if (!STListOf(row) && STStripOf(row)) return STRowSharedState(row) == 1;
     STPlan *plan = nil;
     NSString *root = STRootOfRow(row, &plan);
     return root && [plan.sharedRoots containsObject:root];
@@ -436,6 +446,7 @@ BOOL STRowIsShared(NSView *row) {
 
 // 1 below the line, 0 above it, -1 unknown (no plan yet, row not in the pinned list, or a root the plan has not seen).
 int STRowSharedState(NSView *row) {
+    if (!STListOf(row) && STStripOf(row)) return STStripSharedState(row);
     STPlan *plan = nil;
     NSString *root = STRootOfRow(row, &plan);
     if (!root || ![plan.roots containsObject:root]) return -1;
@@ -445,6 +456,18 @@ int STRowSharedState(NSView *row) {
 #pragma mark - Dia's item list without the plan (works with Shared Tabs switched off)
 
 NSString *STKeyOfView(NSView *view);
+// Tabs at the top (STStrip.m): the same questions, answered from the top bar when a window has no sidebar list.
+NSView *STStripOf(NSView *view);
+NSView *STStripIn(NSWindow *window);
+NSString *STStripKeyOfView(NSView *view);
+NSView *STStripViewForKey(NSWindow *window, NSString *key);
+int STStripPinnedState(NSView *row);
+int STStripGroupState(NSView *row);
+int STStripSharedState(NSView *row);
+NSString *STStripRootAt(NSView *hit);
+NSArray<NSString *> *STStripPinnedRoots(NSWindow *window);
+NSArray<NSString *> *STStripNormalRoots(NSWindow *window);
+void STScheduleStripUpdate(void);
 
 static NSCollectionView *STListIn(NSWindow *window) {
     NSCollectionView *hidden = nil;
@@ -469,6 +492,7 @@ static NSInteger STNormalSection(NSCollectionView *list, id impl) {
 // 1 when a visible row sits in the pinned section of its sidebar list, 0 in the normal tabs, -1 unknown.
 int STListPinnedStateOfRow(NSView *row) {
     NSCollectionView *list = STListOf(row);
+    if (!list && STStripOf(row)) return STStripPinnedState(row);
     id impl = list ? STImpl(list) : nil;
     if (!impl) return -1;
     for (NSCollectionViewItem *item in list.visibleItems) {
@@ -487,7 +511,9 @@ int STListPinnedStateOfRow(NSView *row) {
 NSArray<NSString *> *STSharedRootKeys(NSWindow *window) {
     NSCollectionView *list = STListIn(window);
     NSArray<NSString *> *roots = nil;
-    if (!list || !STOutlineRoots(list, &roots) || ![DPSettingsDefaults() boolForKey:@"sharedTabs.seeded"]) return @[];
+    if (list) STOutlineRoots(list, &roots);
+    else roots = STStripPinnedRoots(window);
+    if (!roots.count || ![DPSettingsDefaults() boolForKey:@"sharedTabs.seeded"]) return @[];
     STLoadSets();
     NSMutableArray *shared = [NSMutableArray array];
     for (NSUInteger i = STSharedStartIndex(roots, STReal); i < roots.count; i++)
@@ -498,6 +524,12 @@ NSArray<NSString *> *STSharedRootKeys(NSWindow *window) {
 // Keys ("tab:UUID", "group:UUID") of the items in the normal tabs section; groupsOnly keeps only group headers.
 NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly) {
     NSCollectionView *list = STListIn(window);
+    if (!list) {
+        NSMutableArray *keys = [NSMutableArray array];
+        for (NSString *key in STStripNormalRoots(window))
+            if (!groupsOnly || [key hasPrefix:@"group:"]) [keys addObject:key];
+        return keys;
+    }
     id impl = list ? STImpl(list) : nil;
     NSInteger section = impl ? STNormalSection(list, impl) : NSNotFound;
     if (section == NSNotFound) return @[];
@@ -522,6 +554,7 @@ static NSMutableSet<NSString *> *STLookupLogged;  // keys whose failed lookup wa
 // The sidebar row (tab key) or group header (group key) for a key. With scroll, an off-screen item is scrolled into view.
 NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     NSCollectionView *list = STListIn(window);
+    if (!list) return key ? STStripViewForKey(window, key) : nil;
     id impl = list ? STImpl(list) : nil;
     if (!impl || !key) return nil;
     // A pinned folder's header is a HeaderView inside its TabGroupView; a normal group's header is a TabGroupCellView.
@@ -566,13 +599,18 @@ NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll) {
     return nil;
 }
 
-static NSMapTable<NSCollectionView *, NSString *> *STOutlineTexts;  // one outline text per list, during a sweep only
+static NSMapTable<NSView *, NSString *> *STOutlineTexts;  // one outline text per list or top bar, during a sweep only
 
 void STBeginSweepCache(void) { STOutlineTexts = [NSMapTable weakToStrongObjectsMapTable]; }
 void STEndSweepCache(void) { STOutlineTexts = nil; }
+NSString *STSweepCachedText(NSView *owner) { return owner ? [STOutlineTexts objectForKey:owner] : nil; }
+void STSweepCacheText(NSView *owner, NSString *text) {
+    if (owner && text) [STOutlineTexts setObject:text forKey:owner];
+}
 
 // 1 when a visible row sits inside a tab group (normal or pinned), 0 when loose, -1 unknown. Read outside layout.
 int STRowGroupState(NSView *row) {
+    if (!STListOf(row) && STStripOf(row)) return STStripGroupState(row);
     NSString *key = STKeyOfView(row);
     NSCollectionView *list = [key hasPrefix:@"tab:"] ? STListOf(row) : nil;
     if (!list) return -1;
@@ -589,6 +627,7 @@ int STRowGroupState(NSView *row) {
 // The list key of the item that holds a visible row or header.
 NSString *STKeyOfView(NSView *view) {
     NSCollectionView *list = STListOf(view);
+    if (!list && STStripOf(view)) return STStripKeyOfView(view);
     id impl = list ? STImpl(list) : nil;
     if (!impl) return nil;
     for (NSCollectionViewItem *item in list.visibleItems) {
@@ -606,6 +645,7 @@ void STScheduleDividerUpdate(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         pending = NO;
         for (NSView *list in DPFindViews(DPDiaTabListCollection)) [((NSCollectionView *)list).collectionViewLayout invalidateLayout];
+        STScheduleStripUpdate();
     });
 }
 
@@ -620,6 +660,12 @@ void STMarkAllRootsReal(void) {
         [STReal addObjectsFromArray:roots];
         [STKnown addObjectsFromArray:roots];
     }
+    for (NSWindow *window in STBrowserWindows())
+        if (!STListIn(window)) {
+            NSArray<NSString *> *roots = STStripPinnedRoots(window);
+            [STReal addObjectsFromArray:roots];
+            [STKnown addObjectsFromArray:roots];
+        }
     STSaveSets();
     STLog(@"switch-on: %lu pinned items marked real", (unsigned long)(STReal.count - before));
 }
@@ -663,7 +709,7 @@ void STInstallLine(void) {
         id impl = list ? STImpl(list) : nil;
         NSIndexPath *path = plan && impl ? [list indexPathForItemAtPoint:[list convertPoint:event.locationInWindow fromView:nil]] : nil;
         NSString *key = path && path.section == plan.section ? STItemKey(impl, path) : nil;
-        STPressedRoot = key ? (plan.rootOf[key] ?: key) : nil;
+        STPressedRoot = key ? (plan.rootOf[key] ?: key) : (hit && !list ? STStripRootAt(hit) : nil);
         return event;
     }];
 }

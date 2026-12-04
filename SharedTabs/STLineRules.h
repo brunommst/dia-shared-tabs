@@ -27,4 +27,10 @@ NSArray<NSString *> *STRootsToMakeReal(NSArray<NSString *> *roots, NSSet<NSStrin
 // Whether a tab (by its list UUID) sits inside a group, in any section: 1 inside, 0 loose, -1 not found.
 NSInteger STGroupStateInOutline(NSString *_Nullable text, NSString *uuid);
 
+// The section of a tab or group (kind "tab" or "group") in the outline text: "pinned", "tabs", "favorites"; nil if absent.
+NSString *_Nullable STOutlineSectionOf(NSString *_Nullable text, NSString *kind, NSString *uuid);
+
+// One section's roots in order (items with no group ancestry), as "tab:UUID" / "group:UUID" keys.
+NSArray<NSString *> *STOutlineRootsInSection(NSString *_Nullable text, NSString *section);
+
 NS_ASSUME_NONNULL_END
