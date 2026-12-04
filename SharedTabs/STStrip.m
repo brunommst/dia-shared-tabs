@@ -215,7 +215,7 @@ static void STApplyStrip(NSView *strip, STTopPlan *plan) {
     NSView *separator = first ? STDirectChild(strip, STPinnedSeparator(strip)) : nil;
     CGFloat boundary = first ? NSMinX(STBaseFrame(ledger, first)) : NAN;
     CGFloat limit = separator ? NSMinX(STBaseFrame(ledger, separator)) : INFINITY;
-    CGFloat before = -INFINITY;  // where the last item before the shared tabs ends
+    __block CGFloat before = -INFINITY;  // where the last item before the shared tabs ends
 
     DPWithoutAnimation(^{
         for (NSView *view in strip.subviews) {

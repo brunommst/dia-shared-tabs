@@ -21,6 +21,19 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
+// Tabs at the top (STStrip.m): the same questions, answered from the top bar when a window has no sidebar list.
+NSView *STStripOf(NSView *view);
+NSView *STStripIn(NSWindow *window);
+NSString *STStripKeyOfView(NSView *view);
+NSView *STStripViewForKey(NSWindow *window, NSString *key);
+int STStripPinnedState(NSView *row);
+int STStripGroupState(NSView *row);
+int STStripSharedState(NSView *row);
+NSString *STStripRootAt(NSView *hit);
+NSArray<NSString *> *STStripPinnedRoots(NSWindow *window);
+NSArray<NSString *> *STStripNormalRoots(NSWindow *window);
+void STScheduleStripUpdate(void);
+
 static const CGFloat STGap = 14;
 static const CGFloat STLineHeight = 2;
 static NSString *const STRealKey = @"sharedTabs.realRoots";
@@ -456,18 +469,6 @@ int STRowSharedState(NSView *row) {
 #pragma mark - Dia's item list without the plan (works with Shared Tabs switched off)
 
 NSString *STKeyOfView(NSView *view);
-// Tabs at the top (STStrip.m): the same questions, answered from the top bar when a window has no sidebar list.
-NSView *STStripOf(NSView *view);
-NSView *STStripIn(NSWindow *window);
-NSString *STStripKeyOfView(NSView *view);
-NSView *STStripViewForKey(NSWindow *window, NSString *key);
-int STStripPinnedState(NSView *row);
-int STStripGroupState(NSView *row);
-int STStripSharedState(NSView *row);
-NSString *STStripRootAt(NSView *hit);
-NSArray<NSString *> *STStripPinnedRoots(NSWindow *window);
-NSArray<NSString *> *STStripNormalRoots(NSWindow *window);
-void STScheduleStripUpdate(void);
 
 static NSCollectionView *STListIn(NSWindow *window) {
     NSCollectionView *hidden = nil;
