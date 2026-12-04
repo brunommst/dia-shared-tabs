@@ -9,8 +9,6 @@
 #import "STLineRules.h"
 #import <objc/runtime.h>
 
-NSSet<NSString *> *STTrackRoots(NSArray<NSString *> *previous, NSArray<NSString *> *roots, BOOL inUse, int (^pointerSide)(void));
-NSUInteger STRealGeneration(void);
 
 static const CGFloat STTopGap = 9;  // what the shared tabs move right by: the space Dia's separator had
 static const CGFloat STTopLineWidth = 2, STTopLineHeight = 16;
@@ -43,8 +41,6 @@ NSView *STStripIn(NSWindow *window) {
     return fallback;
 }
 
-NSString *STSweepCachedText(NSView *owner);
-void STSweepCacheText(NSView *owner, NSString *text);
 
 static NSString *STReadOutline(NSView *strip) {
     id outline = DPSwiftValue(DPSwiftValue(DPSwiftValue(strip, @"appliedLayoutAttributes"), @"model"), @"outline");

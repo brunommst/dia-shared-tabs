@@ -1,15 +1,10 @@
 // Middle-click on a sidebar tab:
 // - a shared tab (below the line) closes, as with ⌘W;
-// - a real pinned tab (above the line) closes its page but stays pinned: Unload Tab (the Unload Tabs tweak), or Dia's own
-//   "close page, keep tab" action (the minus button) when that item is missing.
+// - a real pinned tab (above the line) closes its page but stays pinned, with Unload Tab from DiaTweaks' Unload Tabs.
 // Normal tabs keep Dia's own middle-click. The tab is the one under the pointer at the press and at the release.
 #import "STDia.h"
 #import "STLog.h"
-#import "Patches/PinnedTabCloseButton/PinnedTabs.h"
-#import <objc/message.h>
 
-BOOL STRowIsShared(NSView *row);
-BOOL STCloseShared(NSView *row);
 
 static __weak NSView *STPressedRow;  // the tab under the pointer when the middle button went down, if Shared Tabs owns it
 
@@ -26,12 +21,8 @@ static BOOL STHandles(NSView *row) {
 }
 
 static void STUnloadPinned(NSView *row) {
-    if (STRunMenuItem(row, @"Unload Tab")) return STLog(@"middle-click: unloaded a pinned tab");
-    NSView *content = DPFindView(row, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); });
-    SEL clicked = NSSelectorFromString(@"closeButtonClicked");
-    BOOL done = [content respondsToSelector:clicked] &&
-                DPClickKeepingTab(content, ^{ ((void (*)(id, SEL))objc_msgSend)(content, clicked); });
-    STLog(@"middle-click: %@", done ? @"closed a pinned tab's page, keeping the tab" : @"could not unload the pinned tab");
+    BOOL done = STRunMenuItem(row, @"Unload Tab");
+    STLog(@"middle-click: %@", done ? @"unloaded a pinned tab" : @"no Unload Tab (is DiaTweaks' Unload Tabs on?)");
 }
 
 static NSEvent *STMiddleClick(NSEvent *event) {

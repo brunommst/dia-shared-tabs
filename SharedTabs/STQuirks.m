@@ -5,7 +5,6 @@
 #import "STDia.h"
 #import "STLog.h"
 
-BOOL STRowIsShared(NSView *row);
 
 static int STInternalMenus;  // > 0 while Shared Tabs itself builds a menu to read or run an item
 

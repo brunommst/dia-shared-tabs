@@ -7,14 +7,6 @@
 #import "STLog.h"
 #import "STRules.h"
 
-NSArray<NSString *> *STSharedRootKeys(NSWindow *window);
-NSArray<NSString *> *STNormalKeys(NSWindow *window, BOOL groupsOnly);
-NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll);
-NSString *STKeyOfView(NSView *view);
-void STMarkAllRootsReal(void);
-BOOL STCloseShared(NSView *row);
-void STScheduleSweep(void);
-void STScheduleDividerUpdate(void);
 
 static NSString *const STWasOnKey = @"sharedTabs.wasOn";
 static NSString *const STKeptKey = @"sharedTabs.keptNormal";

@@ -12,19 +12,6 @@ static NSMutableDictionary<NSString *, NSArray *> *STNoted;  // tab ID -> @[date
 static NSMutableSet<NSString *> *STExplained;  // debug log: what each row looked like, once per row state
 static NSMutableDictionary<NSString *, NSDate *> *STGreyed;  // tab ID -> when its Pin as Tab was last greyed out
 
-void STShareRow(NSView *row, NSWindow *window, int tries);
-BOOL STIsClosing(NSString *tabID);
-void STScheduleDividerUpdate(void);
-void STScheduleSweep(void);
-int STRowSharedState(NSView *row);
-int STRowGroupState(NSView *row);
-void STNoteOwnPin(NSString *key);
-NSString *STKeyOfView(NSView *view);
-void STBeginSweepCache(void);
-void STEndSweepCache(void);
-BOOL STKeptNormal(NSView *row);
-BOOL STLifecycleBusy(void);
-void STShareNormalGroups(NSWindow *window);
 
 static void STFinishShare(NSString *tabID, int tries) {
     NSView *row = nil;

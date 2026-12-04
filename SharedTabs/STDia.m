@@ -1,7 +1,5 @@
 #import "STDia.h"
-#import "Commands/GroupTabs/GroupTabs.h"
 #import <objc/message.h>
-#import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 
 NSString *const STPinTitle = @"Pin as Tab";
 NSString *const STUnpinTitle = @"Unpin";
@@ -19,16 +17,37 @@ STRegistry *STSharedRegistry(void) {
     return registry;
 }
 
-static id STBrowserOf(NSWindow *window) { return window ? DPBrowserOfWindow(window) : nil; }
+// Dia's browser object for each window, learnt as Dia attaches it (-[ArcBrowser setWindow:]).
+static NSMapTable *STWindowOfBrowser;  // browser -> window, both weak
+
+static void STBrowser_setWindow(id self, SEL _cmd, NSWindow *window) {
+    DPCallOriginal(STBrowser_setWindow, self, window);
+    if (window) [STWindowOfBrowser setObject:window forKey:self];
+}
+
+static id STBrowserOf(NSWindow *window) {
+    for (id browser in STWindowOfBrowser.keyEnumerator)
+        if (window && [STWindowOfBrowser objectForKey:browser] == window) return browser;
+    return nil;
+}
+
+static id STMsg(id object, SEL selector) {
+    return [object respondsToSelector:selector] ? ((id (*)(id, SEL))objc_msgSend)(object, selector) : nil;
+}
+
+void STInstallDia(void) {
+    STWindowOfBrowser = [NSMapTable weakToWeakObjectsMapTable];
+    DPHook(DPDiaBrowser, @selector(setWindow:), (IMP)STBrowser_setWindow);
+}
 
 BOOL STIsNormalBrowserWindow(NSWindow *window) {
     if (!window.isVisible || !DPIsKind(window, DPDiaWindow)) return NO;
+    // Little Dia and private windows are left alone. A window whose browser was attached before Shared Tabs loaded is
+    // judged by its tab list alone.
     id browser = STBrowserOf(window);
-    if (!browser) return NO;
     if ([browser respondsToSelector:@selector(type)] && ((NSInteger (*)(id, SEL))objc_msgSend)(browser, @selector(type)) != 0) return NO;
-    id context = [browser respondsToSelector:@selector(context)] ? DPMsg(browser, @selector(context)) : nil;
-    id contextID = [context respondsToSelector:@selector(id)] ? DPMsg(context, @selector(id)) : nil;
-    if ([contextID respondsToSelector:@selector(isIncognito)] && DPMsgBool(contextID, @selector(isIncognito))) return NO;
+    id contextID = STMsg(STMsg(browser, @selector(context)), @selector(id));
+    if ([contextID respondsToSelector:@selector(isIncognito)] && ((BOOL (*)(id, SEL))objc_msgSend)(contextID, @selector(isIncognito))) return NO;
     // Little Dia and other chrome-less windows have neither a sidebar tab list nor a top tab bar.
     return DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabList) || DPIsKind(view, DPDiaTabStripTabs); }) != nil;
 }
@@ -42,7 +61,8 @@ NSArray<NSWindow *> *STBrowserWindows(void) {
 
 NSString *STWindowID(NSWindow *window) {
     id identifier = DPValueForKey(STBrowserOf(window), @"windowIdentifier");
-    return [identifier isKindOfClass:NSString.class] ? identifier : nil;
+    if ([identifier isKindOfClass:NSString.class]) return identifier;
+    return window.identifier.length ? window.identifier : nil;
 }
 
 NSWindow *STWindowForID(NSString *windowID) {
@@ -114,13 +134,6 @@ BOOL STRunMenuItem(NSView *row, NSString *title) {
     return YES;
 }
 
-int STListPinnedStateOfRow(NSView *row);
 
-int STPinnedStateOfRow(NSView *row) {
-    NSView *content = row ? DPFindView(row, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); }) : nil;
-    __attribute__((objc_precise_lifetime)) id attributes = content ? DPAttributes(content) : nil;
-    BOOL *pinned = attributes ? DPIvar(attributes, "isInFavoritesOrPinnedContainer") : NULL;
-    if (pinned) return *pinned ? 1 : 0;
-    // Dia 1.60 dropped that field: the sidebar list's section says it instead (pinned section or normal tabs).
-    return STListPinnedStateOfRow(row);
-}
+// Whether the row sits among the pinned items of its sidebar list or top bar (Dia 1.60 has no per-tab flag for it).
+int STPinnedStateOfRow(NSView *row) { return row ? STListPinnedStateOfRow(row) : -1; }

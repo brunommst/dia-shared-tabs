@@ -1,6 +1,7 @@
 // Everything Shared Tabs knows about Dia's views and menus. Other files ask here instead of poking Dia directly.
 #import "StdPatch/StdPatch.h"
 #import "STRegistry.h"
+#import "STInternal.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -16,6 +17,7 @@ BOOL STDiaHealthy(void);  // NO after verify found a missing Dia piece; every ac
 void STSetDiaHealthy(BOOL healthy);
 BOOL STActive(void);      // patch on and Dia healthy
 
+void STInstallDia(void);  // at install time, before Dia attaches its browsers to windows
 BOOL STIsNormalBrowserWindow(NSWindow *window);
 NSArray<NSWindow *> *STBrowserWindows(void);  // normal browser windows, front first
 NSString *_Nullable STWindowID(NSWindow *window);

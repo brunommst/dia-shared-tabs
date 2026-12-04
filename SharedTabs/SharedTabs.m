@@ -2,20 +2,9 @@
 #import "STLog.h"
 
 extern DPPatch DPSharedTabs;
-void STInstallNewTabs(void);
-void STInstallClose(void);
-void STInstallLine(void);
-void STInstallQuirks(void);
-void STInstallOverlay(void);
-void STInstallLifecycle(void);
-void STInstallMiddleClick(void);
-void STInstallStrip(void);
-void STLifecycleSwitched(BOOL on);
-void STRefreshOverlays(void);
-void STScheduleDividerUpdate(void);
-void STScheduleSweep(void);
 
 static void STInstallSharedTabs(void) {
+    STInstallDia();
     STInstallNewTabs();
     STInstallClose();
     STInstallLine();

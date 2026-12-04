@@ -4,13 +4,10 @@
 // whole picture clickable: a click moves the live page back to this window.
 #import "STDia.h"
 #import "STLog.h"
-#import "Patches/CommandBar/Tabs.h"
 
 static const char *STPlaceholderClass = "_TtC11ContentPane36ContentPanePlaceholderViewController";
 static char STOverlayKey;
 static NSHashTable<NSViewController *> *STPlaceholders;  // placeholder controllers whose view is in a window
-
-static void STBringBack(NSWindow *window);
 
 @interface STPlaceholderOverlay : NSView
 @end
@@ -60,54 +57,7 @@ static NSTextField *STLabel(NSString *text, NSFont *font, NSColor *color) {
     return self;
 }
 
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)mouseDown:(NSEvent *)event {}
-- (void)mouseUp:(NSEvent *)event {
-    if (NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds)) STBringBack(self.window);
-}
-- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor]; }
-
 @end
-
-static BOOL STShowingPlaceholder(NSWindow *window) {
-    for (NSViewController *placeholder in STPlaceholders)
-        if (placeholder.view.window == window && !placeholder.view.isHiddenOrHasHiddenAncestor) return YES;
-    return NO;
-}
-
-// A click on the selected sidebar row, as if the owner clicked it: Dia's own way to take a pinned page back.
-static void STClickRow(NSView *row) {
-    NSWindow *window = row.window;
-    NSPoint point = [row convertPoint:NSMakePoint(NSMidX(row.bounds), NSMidY(row.bounds)) toView:nil];
-    NSEvent * (^event)(NSEventType) = ^(NSEventType type) {
-        return [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
-                              windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1
-                                  pressure:type == NSEventTypeLeftMouseDown ? 1 : 0];
-    };
-    // The release goes in the queue first, so a tracking loop that the press starts ends at once.
-    [NSApp postEvent:event(NSEventTypeLeftMouseUp) atStart:NO];
-    [window sendEvent:event(NSEventTypeLeftMouseDown)];
-}
-
-static void STAfter(double seconds, dispatch_block_t block) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
-}
-
-// First asks Dia to focus the tab (its scripting command); if the picture is still there, clicks the selected row.
-static void STBringBack(NSWindow *window) {
-    if (!window || !STActive()) return;
-    NSString *tabID = DPActiveTabID(window);
-    id tab = tabID ? DPScriptTab(window, tabID) : nil;
-    STLog(@"bring back in %@: tab %@ (found: %d)", window.title, tabID, tab != nil);
-    if (tab) DPFocusTab(tab);
-    STAfter(0.35, ^{
-        if (!STShowingPlaceholder(window)) return STLog(@"bring back: done by focus");
-        NSView *row = STSelectedRow(window);
-        if (!row || row.isHiddenOrHasHiddenAncestor) return STLog(@"bring back: still a picture, and no visible row to click");
-        STClickRow(row);
-        STAfter(0.35, ^{ STLog(@"bring back: %@", STShowingPlaceholder(window) ? @"still a picture after the row click" : @"done by row click"); });
-    });
-}
 
 static void STUpdateOverlay(NSViewController *placeholder) {
     STPlaceholderOverlay *overlay = DPGet(placeholder, &STOverlayKey);

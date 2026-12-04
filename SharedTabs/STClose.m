@@ -2,13 +2,9 @@
 // Dia's own steps: Unpin (the tab becomes a normal tab in this window), then the normal tab's own close.
 #import "STDia.h"
 #import "STLog.h"
-#import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 #import <objc/message.h>
 
 static NSMutableSet<NSString *> *STClosingIDs;
-BOOL STRowIsShared(NSView *row);
-NSString *STKeyOfView(NSView *view);
-NSView *STViewForKey(NSWindow *window, NSString *key, BOOL scroll);
 
 BOOL STIsClosing(NSString *tabID) { return tabID && [STClosingIDs containsObject:tabID]; }
 
@@ -92,7 +88,8 @@ static BOOL STIsCloseTabKey(NSEvent *event) {
 }
 
 static void STContent_closeButtonClicked(NSView *self, SEL _cmd) {
-    NSView *row = DPEnclosingTab(self);
+    NSView *row = self;
+    while (row && !DPIsKind(row, DPDiaTabView)) row = row.superview;
     if (STActive() && row && STCloseShared(row)) return;
     DPCallOriginal(STContent_closeButtonClicked, self);
 }
